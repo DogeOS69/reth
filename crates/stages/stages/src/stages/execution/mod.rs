@@ -7,7 +7,9 @@ use reth_chainspec::{ChainSpecProvider, EthereumHardforks};
 use reth_config::config::ExecutionConfig;
 use reth_consensus::FullConsensus;
 use reth_db::{static_file::HeaderMask, tables};
-use reth_evm::{execute::Executor, metrics::ExecutorMetrics, ConfigureEvm};
+use reth_evm::{
+    database::StateProviderDatabase, execute::Executor, metrics::ExecutorMetrics, ConfigureEvm,
+};
 use reth_execution_types::Chain;
 use reth_exex::{ExExManagerHandle, ExExNotification, ExExNotificationSource};
 use reth_primitives_traits::{format_gas_throughput, BlockBody, NodePrimitives};
@@ -18,7 +20,6 @@ use reth_provider::{
     StateWriteConfig, StateWriter, StaticFileProviderFactory, StatsReader, StoragePath,
     StorageSettingsCache, TransactionVariant,
 };
-use reth_revm::database::StateProviderDatabase;
 use reth_stages_api::{
     BlockErrorKind, CheckpointBlockRange, EntitiesCheckpoint, ExecInput, ExecOutput,
     ExecutionCheckpoint, ExecutionStageThresholds, Stage, StageCheckpoint, StageError, StageId,
@@ -426,11 +427,7 @@ where
 
         // prepare execution output for writing
         let time = Instant::now();
-        let mut state = ExecutionOutcome::from_blocks(
-            start_block,
-            executor.into_state().take_bundle(),
-            results,
-        );
+        let mut state = ExecutionOutcome::from_blocks(start_block, executor.into_state(), results);
         let write_preparation_duration = time.elapsed();
 
         // log the gas per second for the range we just executed
@@ -579,7 +576,7 @@ where
             })
         }
 
-        reject_cancun_boundary_unwind(provider, input.checkpoint.block_number, unwind_to)?;
+        reject_cancun_boundary_unwind(provider, input.checkpoint.block_number, input.unwind_to)?;
 
         self.ensure_consistency(provider, input.checkpoint.block_number, Some(unwind_to))?;
 
@@ -637,6 +634,14 @@ where
         );
 
         Ok(())
+    }
+
+    fn validate_unwind(
+        &mut self,
+        provider: &Provider,
+        input: UnwindInput,
+    ) -> Result<(), StageError> {
+        reject_cancun_boundary_unwind(provider, input.checkpoint.block_number, input.unwind_to)
     }
 }
 
@@ -782,18 +787,23 @@ where
 mod tests {
     use super::*;
     use crate::{stages::MERKLE_STAGE_DEFAULT_REBUILD_THRESHOLD, test_utils::TestStageDB};
+    use alloy_consensus::Header;
     use alloy_primitives::{address, hex_literal::hex, keccak256, Address, B256, U256};
     use alloy_rlp::Decodable;
     use assert_matches::assert_matches;
     use reth_chainspec::{ChainSpecBuilder, EthereumHardfork, ForkCondition};
+    use reth_consensus::noop::NoopConsensus;
     use reth_db_api::{
         models::{metadata::StorageSettings, AccountBeforeTx},
         transaction::{DbTx, DbTxMut},
     };
     use reth_ethereum_consensus::EthBeaconConsensus;
-    use reth_ethereum_primitives::Block;
+    use reth_ethereum_primitives::{Block, EthPrimitives};
+    use reth_evm::{execute::BlockExecutionError, Database, EvmEnvFor, ExecutionCtxFor};
     use reth_evm_ethereum::EthEvmConfig;
-    use reth_primitives_traits::{Account, Block as _, Bytecode, SealedBlock, StorageEntry};
+    use reth_primitives_traits::{
+        Account, Block as _, Bytecode, SealedBlock, SealedHeader, StorageEntry,
+    };
     use reth_provider::{
         test_utils::{create_test_provider_factory, create_test_provider_factory_with_chain_spec},
         AccountReader, BlockWriter, DatabaseProviderFactory, ReceiptProvider,
@@ -801,10 +811,10 @@ mod tests {
     };
     use reth_prune::PruneModes;
     use reth_prune_types::{PruneMode, ReceiptsLogPruneConfig};
-    use reth_revm::revm::database::{AccountStatus, BundleAccount};
     use reth_stages_api::StageUnitCheckpoint;
     use reth_testing_utils::generators;
-    use std::collections::BTreeMap;
+    use reth_trie::bundle_state::{AccountStatus, BundleAccount};
+    use std::{collections::BTreeMap, sync::Mutex};
 
     fn stage() -> ExecutionStage<EthEvmConfig> {
         let evm_config =
@@ -1273,44 +1283,16 @@ mod tests {
         let provider = factory.database_provider_rw().unwrap();
 
         let mut rng = generators::rng();
-        let mut genesis = generators::random_block(
-            &mut rng,
-            0,
-            generators::BlockParams { tx_count: Some(0), ..Default::default() },
-        )
-        .unseal();
-        genesis.header.timestamp = 0;
-        let genesis = genesis.seal_slow();
-
-        let mut block_1 = generators::random_block(
-            &mut rng,
-            1,
-            generators::BlockParams {
-                parent: Some(genesis.hash()),
-                tx_count: Some(0),
-                ..Default::default()
-            },
-        )
-        .unseal();
-        block_1.header.timestamp = 10;
-        let block_1 = block_1.seal_slow();
-
-        let mut block_2 = generators::random_block(
-            &mut rng,
-            2,
-            generators::BlockParams {
-                parent: Some(block_1.hash()),
-                tx_count: Some(0),
-                ..Default::default()
-            },
-        )
-        .unseal();
-        block_2.header.timestamp = 20;
-        let block_2 = block_2.seal_slow();
-
-        provider.insert_block(&genesis.try_recover().unwrap()).unwrap();
-        provider.insert_block(&block_1.try_recover().unwrap()).unwrap();
-        provider.insert_block(&block_2.try_recover().unwrap()).unwrap();
+        for number in 0..=4 {
+            let mut block = generators::random_block(
+                &mut rng,
+                number,
+                generators::BlockParams { tx_count: Some(0), ..Default::default() },
+            )
+            .unseal();
+            block.header.timestamp = number * 10;
+            provider.insert_block(&block.seal_slow().try_recover().unwrap()).unwrap();
+        }
         provider
             .static_file_provider()
             .latest_writer(StaticFileSegment::Headers)
@@ -1319,15 +1301,30 @@ mod tests {
             .unwrap();
 
         let mut execution_stage = stage();
-        let err = execution_stage
-            .unwind(
-                &provider,
-                UnwindInput { checkpoint: StageCheckpoint::new(2), unwind_to: 1, bad_block: None },
-            )
-            .unwrap_err();
-
-        assert_matches!(err, StageError::Fatal(_));
-        assert!(err.to_string().contains("across Cancun activation boundary"));
+        execution_stage.thresholds.max_blocks = Some(1);
+        // From block 4, the first batch stays Cancun-active. Reject the final pre-Cancun
+        // target on the very first call, before consistency checks or state writes.
+        for checkpoint in [2, 4] {
+            let input = UnwindInput {
+                checkpoint: StageCheckpoint::new(checkpoint),
+                unwind_to: 1,
+                bad_block: None,
+            };
+            if checkpoint == 4 {
+                assert!(input.unwind_block_range_with_threshold(1).1 >= 2);
+            }
+            for err in [
+                execution_stage.validate_unwind(&provider, input).unwrap_err(),
+                execution_stage.unwind(&provider, input).unwrap_err(),
+            ] {
+                assert_matches!(err, StageError::Fatal(_));
+                assert_eq!(err.to_string(), format!(
+                    "execution unwind across Cancun activation boundary is not allowed: checkpoint \
+                     block #{checkpoint} (ts={}) is Cancun-active but unwind target #1 (ts=10) is pre-Cancun",
+                    checkpoint * 10,
+                ));
+            }
+        }
     }
 
     #[tokio::test]
@@ -1533,5 +1530,150 @@ mod tests {
         stage
             .ensure_consistency(&provider, 1, None)
             .expect("ensure_consistency should succeed when receipts are intentionally skipped");
+    }
+
+    #[derive(Clone, Debug)]
+    struct ImportCheckingEvmConfig {
+        inner: EthEvmConfig,
+        parents: Arc<Vec<SealedHeader<Header>>>,
+        calls: Arc<Mutex<u64>>,
+        reject_at: u64,
+    }
+
+    impl ConfigureEvm for ImportCheckingEvmConfig {
+        type Primitives = EthPrimitives;
+        type Error = <EthEvmConfig as ConfigureEvm>::Error;
+        type NextBlockEnvCtx = <EthEvmConfig as ConfigureEvm>::NextBlockEnvCtx;
+        type BlockExecutorFactory = <EthEvmConfig as ConfigureEvm>::BlockExecutorFactory;
+        type BlockAssembler = <EthEvmConfig as ConfigureEvm>::BlockAssembler;
+
+        fn block_executor_factory(&self) -> &Self::BlockExecutorFactory {
+            assert!(*self.calls.lock().unwrap() < self.reject_at);
+            self.inner.block_executor_factory()
+        }
+
+        fn block_assembler(&self) -> &Self::BlockAssembler {
+            self.inner.block_assembler()
+        }
+
+        fn evm_env(&self, header: &Header) -> Result<EvmEnvFor<Self>, Self::Error> {
+            self.inner.evm_env(header)
+        }
+
+        fn next_evm_env(
+            &self,
+            parent: &Header,
+            attributes: &Self::NextBlockEnvCtx,
+        ) -> Result<EvmEnvFor<Self>, Self::Error> {
+            self.inner.next_evm_env(parent, attributes)
+        }
+
+        fn context_for_block<'a>(
+            &self,
+            block: &'a SealedBlock<Block>,
+        ) -> Result<ExecutionCtxFor<'a, Self>, Self::Error>
+        where
+            Self: 'a,
+        {
+            self.inner.context_for_block(block)
+        }
+
+        fn context_for_next_block(
+            &self,
+            parent: &SealedHeader<Header>,
+            attributes: Self::NextBlockEnvCtx,
+        ) -> Result<ExecutionCtxFor<'_, Self>, Self::Error> {
+            self.inner.context_for_next_block(parent, attributes)
+        }
+
+        fn validate_block_pre_execution<DB: Database>(
+            &self,
+            db: &mut DB,
+            env: &EvmEnvFor<Self>,
+            parent_hash: B256,
+            parent: &SealedHeader<Header>,
+        ) -> Result<(), BlockExecutionError> {
+            let mut calls = self.calls.lock().unwrap();
+            assert_eq!(env.block.number, *calls + 1);
+            assert_eq!(parent, &self.parents[*calls as usize]);
+            assert_eq!(parent_hash, parent.hash());
+            // The second callback must see the first block's reward in the batch cache.
+            assert_eq!(
+                db.get_account(&Address::repeat_byte(1)).unwrap().unwrap().balance,
+                U256::from(7) + U256::from(2_000_000_000_000_000_000u64) * U256::from(*calls),
+            );
+            *calls += 1;
+            if *calls == self.reject_at {
+                return Err(BlockExecutionError::msg("staged pre-import rejected"))
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn staged_pre_import_checks_parent_and_current_batch_state_before_execution() {
+        let chain_spec = Arc::new(ChainSpecBuilder::mainnet().berlin_activated().build());
+        let factory = create_test_provider_factory_with_chain_spec(chain_spec.clone());
+        let provider = factory.provider_rw().unwrap();
+        let mut blocks = vec![Block::default().seal_slow()];
+        for number in 1..=2 {
+            blocks.push(
+                Block {
+                    header: Header {
+                        number,
+                        parent_hash: blocks.last().unwrap().hash(),
+                        beneficiary: Address::repeat_byte(1),
+                        gas_limit: 30_000_000,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+                .seal_slow(),
+            );
+        }
+        for block in &blocks {
+            provider.insert_block(&block.clone().try_recover().unwrap()).unwrap();
+        }
+        provider
+            .static_file_provider()
+            .latest_writer(StaticFileSegment::Headers)
+            .unwrap()
+            .commit()
+            .unwrap();
+        {
+            let static_file_provider = provider.static_file_provider();
+            let mut writer =
+                static_file_provider.latest_writer(StaticFileSegment::Receipts).unwrap();
+            writer.increment_block(0).unwrap();
+            writer.commit().unwrap();
+        }
+        provider
+            .tx_ref()
+            .put::<tables::PlainAccountState>(
+                Address::repeat_byte(1),
+                Account { balance: U256::from(7), ..Default::default() },
+            )
+            .unwrap();
+        provider.commit().unwrap();
+
+        for reject_at in [1, 2] {
+            let config = ImportCheckingEvmConfig {
+                inner: EthEvmConfig::new(chain_spec.clone()),
+                parents: Arc::new(blocks.iter().map(|block| block.clone_sealed_header()).collect()),
+                calls: Default::default(),
+                reject_at,
+            };
+            let mut stage = ExecutionStage::new_with_executor(config.clone(), NoopConsensus::arc());
+            let provider = factory.database_provider_rw().unwrap();
+            let error = stage
+                .execute(&provider, ExecInput { target: Some(2), checkpoint: None })
+                .unwrap_err();
+            let StageError::Block { block, error: BlockErrorKind::Execution(error) } = error else {
+                panic!("expected a pre-import execution error")
+            };
+            assert_eq!(block.block.number, reject_at);
+            assert_eq!(error.to_string(), "staged pre-import rejected");
+            assert_eq!(*config.calls.lock().unwrap(), reject_at);
+        }
     }
 }

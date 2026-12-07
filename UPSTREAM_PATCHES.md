@@ -104,6 +104,27 @@ and the five security package updates listed below.
   requirement from compiling the Rust TLS dependency graph.
 - Remove when the chosen upstream base has equivalent trust packages and guard.
 
+## Upstream nightly lint compatibility
+
+- Source: the two `StateProviderFactory::state_by_block_hash` documentation links
+  already present in the pristine v2.8.1 baseline.
+- PR #25's clippy jobs `146405330932` and `146405330815`, running Rust
+  1.102.0-nightly (`d25cb0721`, 2026-12-06), reject `[StateProvider]` under
+  `clippy::doc_markdown` and `-D warnings`.
+- Change only those two links to inline-code links. This is an upstream lint
+  compatibility fix with no protocol, runtime, dependency or workflow change;
+  lint enforcement remains enabled.
+- Validation: `reth-storage-api --lib --all-features` Clippy passes with both
+  Rust 1.99.1 and the exact CI compiler commit via `nightly-2026-12-07`, with
+  `-D warnings` and explicit `-D clippy::doc_markdown`. A standalone lint probe
+  with that nightly reports the two original errors and passes after the link
+  correction; every non-documentation source line is unchanged.
+- Scope: these checks run on macOS/aarch64, not the complete Linux workspace CI.
+  The nightly's existing `large_stack_frames` renamed-lint warning is nonfatal;
+  the workspace lint configuration is unchanged. Runtime tests are not repeated
+  for this documentation-only correction.
+- Remove when the selected upstream base includes the corrected links.
+
 ## Dropped: fixes already included upstream
 
 Every full source SHA below passed:
@@ -147,7 +168,7 @@ and unrelated old branch history are likewise not migrated.
 
 ## Validation on this migration
 
-All Rust commands use `cargo +1.99.1` and
+The initial migration checks below use `cargo +1.99.1` and
 `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`. Set `CARGO_TARGET_DIR`
 to a dedicated build directory when reproducing these checks. Build and test
 concurrency are limited to three.

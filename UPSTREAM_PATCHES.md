@@ -148,6 +148,14 @@ and the Reth v2.8.1 / revm 43.0.3 / alloy-evm 0.39.0 family:
 - `zstd` 0.13.4 and 0.14.3, `zstd-safe` 7.4.0 and 8.2.0, and
   `zstd-sys` 2.1.2+zstd.1.5.7.
 
+The workspace keeps the `zstd = "0.13"` compatibility range while this Reth
+lockfile selects 0.13.4. The node's unchanged DA codec requires exact zstd
+0.13.3; raising this manifest floor to 0.13.4 would prevent consumer resolution.
+Reth's lockfile does not control the consumer lockfile. The node therefore retains
+zstd 0.13.3 with updated zstd-safe/sys, leaving the independent high-level
+`RUSTSEC-2026-0391` advisory unresolved. This batch makes no DA codec or protocol
+change and adds no security-gate exception.
+
 These updates do not establish a passing security scan. Findings involving
 `crypto-bigint` 0.5.5 and `curve25519-dalek` 4.1.3, plus `chrono`, `humantime` and
 `pin-utils`, remain unresolved. They are not ignored or claimed fixed by this

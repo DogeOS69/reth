@@ -63,7 +63,7 @@ fn downloaded_blocks<B: reth_primitives_traits::Block>(
 
 /// Mock engine validator for tests
 #[derive(Debug, Clone)]
-struct MockEngineValidator;
+pub(super) struct MockEngineValidator;
 
 impl reth_engine_primitives::PayloadValidator<EthEngineTypes> for MockEngineValidator {
     type Block = Block;

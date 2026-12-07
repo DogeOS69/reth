@@ -1,0 +1,195 @@
+# Upstream Patch Queue
+
+## Baseline and scope
+
+This branch starts at the unmodified upstream Reth **v2.8.1** commit
+`d763342fa185e4e90ee79dc65f6a5706168b0bcb` (the annotated tag object is
+`4cc0d7fd383157e1b681f91f3cf81c97976fe648`). The audited DogeOS source is
+`005acc083ccad7c6d76b28e2da8cbe7593cc3a14` on `dogeos-reth/dogeos`, including its
+`UPSTREAM_PATCHES.md`. The previous fork was based on v2.0.0
+`eb4c15e5e36d8776d46629beae4c0a69af7ab04f`; that branch was not upgraded or merged.
+
+The v2.8.1 dependency family stays at **revm 43.0.3 / alloy-evm 0.39.0**.
+No EVM2 or DogeOS/Scroll protocol rules are added. The only dependency differences
+are the existing workspace `async-trait` dependency needed by `HeaderTransform`
+and the five security package updates listed below.
+
+## Retained: downloaded header transformation
+
+- Source: `f851224ee9aaf21c76a14e844cbd12d9756f5f3b`.
+- v2.8.1 has no `HeaderTransform` or equivalent configurable asynchronous hook in
+  `StateFetcher::on_block_headers_response`. Its existing peer-response heuristics
+  and follow-up scheduling operate on the raw response.
+- Retain `NetworkConfig::header_transform` and `transform::header::HeaderTransform`.
+  Apply the hook only to successful downloaded-header responses, after raw-response
+  heuristics and before downloader validation/persistence. The default remains
+  synchronous; error responses bypass the transform. Header count and ordering
+  remain the adapter's contract; serving responses are unchanged.
+- Adapt construction sites to v2.8.1's additional fetch request types. Spawn the
+  transform in the caller's tracing span. No chain-specific transformation is
+  implemented in Reth.
+- Regression tests cover synchronous default delivery, transformed order and
+  identity, and error responses bypassing a transform that would panic.
+- Remove after the controlled historical-header compatibility window has ended,
+  or when upstream offers an equivalent hook.
+
+## Retained: state-dependent pre-import validation
+
+- Source: `42b56304227691327c44415262d23ff680a44ffb` (final narrowed implementation).
+- v2.8.1 consensus pre-execution checks do not receive a state database. They
+  cannot replace this hook for downstream rules that read the parent's post-state.
+- Preserve the signatures of `ConfigureEvm::validate_block_pre_execution` and
+  `Executor::validate_block_pre_execution`, their no-op defaults, `Either`
+  forwarding and `BasicBlockExecutor` forwarding.
+- Engine import passes the resolved sealed parent, child's EVM environment and
+  parent pre-state before creating the serial block executor. The new v2.8.1 BAL
+  parallel execution path performs the same check before spawning execution.
+  This is the only additional wiring beyond the old patch.
+- Staged execution resolves the parent once per range and then tracks each
+  successfully executed block's sealed header. Validation runs against the batch
+  executor's current state before `execute_one`; errors use the existing block
+  execution error path. Replay, simulation and building do not invoke the hook.
+- Tests use a rejecting config, inspect parent/environment and read pre-state,
+  and panic if execution starts first. They cover serial/BAL rejection and batch
+  executor/Either forwarding, rather than only the default no-op.
+- Remove when upstream provides equivalent state-dependent import validation.
+
+## Retained: canonical ancestor preparation and disk completion
+
+- Sources: `d37ca9f9c783be40956b718e9de3f943a30671c3` and
+  `cd3eb46b454925d6d86955f34ad7aacd71b56f5b`.
+- v2.8.1 still changes `current_canonical_head` before loading the ancestor and
+  publishes the ancestor without waiting for disk removal. Upstream #27247 and
+  #27429 validate forkchoice markers/canonicality; they do not repair this order.
+- Preserve: drain an earlier persistence operation; reconstruct the proposed
+  ancestor and compute its disk reorg without changing the tracked head; set the
+  tree head; remove/wait; publish the canonical in-memory view. Payload building
+  and the FCU response follow publication. Advance/same-height loading also
+  succeeds before setting the tree head.
+- This is not a storage transaction: completion of an earlier save can evict
+  persisted blocks, and failures after disk removal starts cannot roll it back.
+  Existing safe/finalized semantics remain unchanged.
+- Preserve the four regressions for ancestor reconstruction failure, disk-header
+  preparation failure, same-height/advance loading failure, and waiting for disk
+  completion before VALID/payload building. Adapt persistence fixtures to v2.8.1's
+  separate block-data and state/trie frontiers.
+- Remove when upstream supplies equivalent preparation and completion ordering.
+
+## Retained: trie iterator seek boundary (#28264)
+
+- Upstream source: `8572c88fe04fb2213d86f020ed9e72e612abb097`.
+- Old fork source: `b4a77efea79928b82712669ac71eee0e5f878db5` (documentation: `368a9be6c18ce14b68cee0488c3f4f7efb83e0f3`).
+- The upstream source is **not** an ancestor of v2.8.1. The baseline still skips
+  hashed-cursor seeking when a deeper stored branch merely starts with the seek
+  prefix, which can omit intervening hashed leaves from an incremental root.
+- Apply the upstream commit unchanged, including its account/storage regression.
+  Seek skipping is restricted to exact-prefix equality.
+- Remove when the chosen upstream release includes #28264.
+
+## Retained: certificate trust security update
+
+- Source: `005acc083ccad7c6d76b28e2da8cbe7593cc3a14`.
+- v2.8.1 locks `aws-lc-rs` 1.18.1, `aws-lc-sys` 0.45.0,
+  `rustls-webpki` 0.103.15, and `webpki-{roots,root-certs}` 1.0.9. It has no
+  runtime CA package floor. It therefore does not contain the old patch's
+  equivalent package versions or image guard.
+- Keep exactly the old patch's target versions: 1.18.2, 0.46.0, 0.103.16,
+  1.0.10 and 1.0.10 respectively; preserve the new baseline's resolved dependency
+  edges. No unrelated package or EVM dependency is upgraded.
+- Copy the old `Dockerfile.depot` runtime guard unchanged:
+  `ca-certificates >= 20260816ubuntu0.24.04.1`, checked with Debian version
+  comparison after installation on `ubuntu:24.04`. This minimum comes from the
+  old DogeOS certificate-compromise patch, not an unrelated container change.
+  It permits later security versions. Docker execution is a separate validation
+  requirement from compiling the Rust TLS dependency graph.
+- Remove when the chosen upstream base has equivalent trust packages and guard.
+
+## Dropped: fixes already included upstream
+
+Every full source SHA below passed:
+
+```sh
+git merge-base --is-ancestor <source-sha> d763342fa185e4e90ee79dc65f6a5706168b0bcb
+```
+
+These commits are part of the pristine baseline, so their old focused/backported
+production hunks and accompanying fork-only tests are not reapplied. This also
+avoids restoring compatibility code for the obsolete v2.0 APIs.
+
+| Old patch | Old fork commit | Upstream source commit(s), all ancestors of v2.8.1 |
+| --- | --- | --- |
+| RocksDB synchronous writes | `90e08ba40db3bd45bfe07cd2a56cbea5efc3192e` | `3a136fc8c38221e060cbc31ef5c5fa345cf0e17a` |
+| EIP-3607 empty-code sender validation | `04e5c6ff415a3e8d1e299d6419b3b31ac88f3a8e` | `62808bd060e4c7398e3fb6df93881950b1433b18` |
+| Trie unwind revert ordering | `bb3122afa33df077840b7e303a84d9b0dc6841ef` | `05ba48120a0ce8d6beb65f0b2a7ad4710f4f2915` |
+| Stale persisted forkchoice head | `bae995233a666a8f2d1ceb2029da062968bd4b39` | `444e867155c2a7a4c028e479ca7201b0b6871579` |
+| Atomic forkchoice validation | `9b479e1d512310140d6c80a90332227ad3e2f04a` | `a120f00d47e43427816e2fe7e38229fabbb2db87` |
+| RPC blocking IO bounds | `194b58bbf63a76457fd1b5c8a94360ff77947644` | `de401d9b403481fdfe86a6d1841f77d460f41fc9`, `f2d2bd23306801f7ba8f7380ab9740dead844c4a`, `b7a7a8a7295c4ea841d5960a7e39a473e7d7cebe`, `1f94488d1e42866d3f8280702a546d42a7b288af`, `e63ec720ac2d11d9ff8694e54b22ac88b9714381`, `e88a669b1be89ef335e457d5093f8be61fc293ac`, `055fafc723d1df096e551a14a80e76d2483e97fa` |
+| Log subscription broadcast lag | `4033752a3c6f0e6dcafc9ade548008614101e47d` | `6e4009eed404816b3d33c2869e2022189af17df7` |
+| Syncing subscription close | `5a291685f86e8a8cd87ef9e6a4aae1c2c5e145e6` | `d85d9deaef3b63161a339e2049f1917574eb1d2a` |
+| Pending inbound throttle at capacity | `ae84948bc532e7fe04bfd8115d9256adaebfd339` | `bc98f383d23c68ccd3b9f067ba199e825eae737f` |
+| P2P ping validation and pacing | `a9d2ae2289fe3a817e4b30d2c36bc14aee8690ad` | `20fab813c08ab9f5c7f7a2db1d3c304d717fe46c`, `ae81966b68e71028b9efeead3e4a9bcb38ffe049` |
+| RLPx Hello identity check | `2030556c9e086d0d168c555ffc991feca0d346f2` | `1c6945c561d37a79857c97ee65c77338223ef639` |
+| Trusted peer revocation | `5ef5240af4c216b63fce405fe55bca2ddb3ab8bc` | `b05e68db85fb29c4eaa707728171acb0fd0cd23d`, `f9858796a53be55d5861b13e0eb6b22d8af85f9e` |
+| Bounded session queues | `09c6b809af6d7c2da35f48dd125924e8da793553` | `01cbe9bdada95a3267a6b75bd54b27b6452ab97a`, `dd637cefe1f79f6e4815a2389a36412296cde4ad`, `3a83ccc546bca3a90eb492fc0d115e6065aecb1a` |
+
+The current implementations additionally confirm the relevant behavior:
+RocksDB `write_options` enables sync; sender code checks accept `KECCAK_EMPTY`;
+trie unwind computes revert data before unwinding hashed state; forkchoice
+validation precedes mutation and rejects stale persisted headers; RPC tasks hold
+permits and observe cancellation; subscriptions handle lag and sink closure;
+network admission, ping validation/pacing, Hello identity, trusted revocation and
+bounded protocol queues are present in their corresponding upstream modules.
+
+The old EIP-3607 regression-only commit `972366a0bfc11cf6a0d5dc79d5e779cd81e32232` is not a separate production
+patch. The old documentation commits, merge commits, release/changelog changes
+and unrelated old branch history are likewise not migrated.
+
+
+## Validation on this migration
+
+All Rust commands use `cargo +1.99.1` and
+`CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`. Set `CARGO_TARGET_DIR`
+to a dedicated build directory when reproducing these checks. Build and test
+concurrency are limited to three.
+
+```sh
+cargo +1.99.1 nextest run --locked --build-jobs 3 -j 3 \
+  -p reth-engine-tree -p reth-network -p reth-trie -p reth-evm -p reth-stages \
+  --lib --retries 0 --no-fail-fast \
+  -E 'package(reth-engine-tree) | test(fetch::tests) | test(node_iter) | test(execute::tests) | test(stages::execution::tests)'
+```
+
+The final run passes **298/298** tests (481 outside the selected scope are
+skipped):
+
+- `reth-engine-tree`: 241 passed (all library tests).
+- `reth-evm`: 1 passed (the selected regression group).
+- `reth-network`: 44 passed (the selected regression group).
+- `reth-stages`: 10 passed (the selected regression group).
+- `reth-trie`: 2 passed (the selected regression group).
+
+Also passed:
+
+- `cargo +1.99.1 clippy --locked -j 3 -p reth-engine-tree -p reth-network
+  -p reth-trie -p reth-evm -p reth-stages --lib --tests -- -D warnings`.
+  This compiles the affected libraries and test targets, including their TLS
+  dependency graph.
+- `cargo +1.99.1 check --locked -j 3 -p reth-evm --no-default-features`.
+- `cargo +1.99.1 fmt --all --check`, with `RUSTFMT` selecting the installed nightly
+  rustfmt, as required by the repository's unstable formatting options.
+- `zepter run check`, `make lint-toml`, and `git diff --check`.
+- `git merge-base --is-ancestor d763342fa185e4e90ee79dc65f6a5706168b0bcb HEAD`.
+- Lockfile comparison: exactly the five security package versions above change;
+  no new package, EVM2 package, revm or alloy-evm version change.
+
+The first test builds exposed v2.8.1 fixture differences (`ForkchoiceUpdated`'s
+`cause`, persistence frontiers, reconstructed-state errors and the existing
+header-timeout reputation result). Those fixture expectations were adapted;
+production behavior was not changed to accommodate the tests.
+
+Not run: full-workspace/all-feature CI, binary release builds and container
+execution. `docker info` did not respond within a 10-second timeout, so the
+runtime CA package guard was not executed here. Its source is identical to the
+old certificate patch; it still needs verification in a working Docker/Linux
+environment before publishing an image. The Cargo build reports the baseline
+future-incompatibility warning for `proc-macro-error2` 2.0.1.

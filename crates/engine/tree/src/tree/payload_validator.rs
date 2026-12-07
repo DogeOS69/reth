@@ -18,9 +18,9 @@
 //! 4. Spawn the payload processor. This always prepares transaction conversion and prewarming; a
 //!    streaming state-root job can provide a sink for prewarm and execution updates.
 //! 5. Run state-dependent import checks on the resolved parent pre-state, then execute the block.
-//!    BAL payloads use the parallel BAL execute path only when state caching and
-//!    BAL parallel execution are enabled. Otherwise the regular executor still builds and validates
-//!    the BAL before post-execution consensus uses the decoded BAL hash.
+//!    BAL payloads use the parallel BAL execute path only when state caching and BAL parallel
+//!    execution are enabled. Otherwise the regular executor still builds and validates the BAL
+//!    before post-execution consensus uses the decoded BAL hash.
 //! 6. Stop prewarming, terminate execution caching, spawn `hash-post-state`, await
 //!    `payload-convert` and `receipt-root`, then run post-execution consensus validation.
 //! 7. Resolve the state root by finishing the prepared job. The sparse-trie job falls back to

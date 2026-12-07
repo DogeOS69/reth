@@ -124,11 +124,33 @@ source lint fixes and Cyclops workflow gating; it adds no core or protocol chang
   follow-up fixes documentation link formatting across affected modules and
   applies behavior-preserving source lint fixes, including `std::mem::take` when
   transferring the receipt buffer and borrowed string comparisons that avoid
-  allocating in a discovery configuration test. This is a class of compatibility
-  fixes, not a final count of affected links or source sites; source review and
-  validation of the follow-up batch are still in progress.
-- Lint enforcement remains enabled. The nightly's existing `large_stack_frames`
-  renamed-lint warning is nonfatal; the workspace lint configuration is unchanged.
+  allocating in discovery and snapshot configuration tests.
+- CI at `60a17131` also rejects the upstream `RpcServerArgs` Clap `Args` derive
+  under `clippy::large_unopt_stack_frames` (job `146477665969`). Module-level
+  expectations in `args::rpc_server` cover Clap's generated sibling implementation,
+  which a type-level expectation does not cover. They use the legacy
+  `clippy::large_stack_frames` name for older compilers and expect nightly's
+  `renamed_and_removed_lints` diagnostic for that intentional alias. Rust 1.99.1
+  emits neither diagnostic, so only this module allows
+  `unfulfilled_lint_expectations` with a compiler-compatibility reason. Rust's own
+  bootstrap uses an analogous module expectation for generated Clap code:
+  <https://doc.rust-lang.org/nightly/nightly-rustc/src/bootstrap/core/config/flags.rs.html>.
+  This handles a compiler-dependent unoptimized stack estimate; it does not fix
+  stack allocation. All arguments, public APIs and runtime/protocol behavior
+  remain unchanged, and this is not a security-gate exception.
+- Lint enforcement remains enabled elsewhere. The nightly's existing
+  `large_stack_frames` renamed-lint warning is nonfatal; the workspace lint
+  configuration is unchanged.
+- Final local validation passes on macOS/aarch64 with the existing `target-reth`
+  cache, LLVM 22.1.8, dev/test debug information disabled and
+  `RUSTFLAGS='-D warnings'`:
+  - `reth-node-core --lib --all-features` Clippy on Rust 1.99.1 and the exact CI
+    compiler via `nightly-2026-12-07` (`d25cb0721`).
+  - Exact-nightly `cargo clippy --workspace --lib --examples --tests --benches
+    --locked`, both with `--all-features` and with default features.
+  - Rust 1.99.1: all 17 `args::rpc_server::tests` with all features and all 15
+    `download::config_gen::tests` with default features.
+  - Nightly rustfmt checks of both changed Rust files and `git diff --check`.
 - Remove when the selected upstream base includes equivalent lint corrections.
 
 ## CI follow-up
@@ -137,8 +159,9 @@ The reported PR #25 CI results for head **`d8db066`** (the initial provider-link
 correction) passed unit, integration, e2e and state tests, documentation, MSRV,
 formatting, unused-dependency (`udeps`) and other build/lint checks. Clippy,
 `cargo deny`, and external-service jobs failed and prompted this follow-up.
-Those results belong to that head: validation of the new dependency, source and
-workflow batch is **pending**, and the earlier passes do not validate this batch.
+Those results belong to that head; the final local Clippy and focused test
+results are recorded above. Remote CI for this final lint batch was pending when
+recorded; the earlier passes do not validate this batch.
 
 The compatible dependency updates preserve the five initial trust package updates
 and the Reth v2.8.1 / revm 43.0.3 / alloy-evm 0.39.0 family:

@@ -529,8 +529,8 @@ thiserror = { version = "2.0.0", default-features = false }
 tar = "0.4.46"
 tracing = { version = "0.1.0", default-features = false, features = ["attributes"] }
 tracing-appender = "0.2.5"
-url = { version = "2.3", default-features = false }
-zstd = "0.13"
+url = { version = "2.5.9", default-features = false }
+zstd = "0.13.4"
 byteorder = "1"
 fixed-cache = { version = "0.1.10", default-features = false, features = ["alloc"] }
 moka = "0.12"
@@ -544,7 +544,7 @@ metrics-process = "2.1.0"
 metrics-util = { default-features = false, version = "0.20.3" }
 
 # tokio
-tokio = { version = "1.52.3", default-features = false }
+tokio = { version = "1.53.3", default-features = false }
 tokio-stream = "0.1.11"
 tokio-tungstenite = "0.29.0"
 tokio-util = { version = "0.7.11", features = ["codec"] }

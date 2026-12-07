@@ -10,9 +10,11 @@ This branch starts at the unmodified upstream Reth **v2.8.1** commit
 `eb4c15e5e36d8776d46629beae4c0a69af7ab04f`; that branch was not upgraded or merged.
 
 The v2.8.1 dependency family stays at **revm 43.0.3 / alloy-evm 0.39.0**.
-No EVM2 or DogeOS/Scroll protocol rules are added. The only dependency differences
-are the existing workspace `async-trait` dependency needed by `HeaderTransform`
-and the five security package updates listed below.
+No EVM2 or DogeOS/Scroll protocol rules are added. Dependency differences include
+the existing workspace `async-trait` dependency needed by `HeaderTransform`, the
+five retained certificate trust package updates, and the compatible dependency
+updates in the CI follow-up below. That follow-up also includes behavior-preserving
+source lint fixes and Cyclops workflow gating; it adds no core or protocol changes.
 
 ## Retained: downloaded header transformation
 
@@ -95,7 +97,8 @@ and the five security package updates listed below.
   equivalent package versions or image guard.
 - Keep exactly the old patch's target versions: 1.18.2, 0.46.0, 0.103.16,
   1.0.10 and 1.0.10 respectively; preserve the new baseline's resolved dependency
-  edges. No unrelated package or EVM dependency is upgraded.
+  edges. These five trust package updates remain intact alongside the compatible
+  CI follow-up updates below; the EVM dependency family is unchanged.
 - Copy the old `Dockerfile.depot` runtime guard unchanged:
   `ca-certificates >= 20260816ubuntu0.24.04.1`, checked with Debian version
   comparison after installation on `ubuntu:24.04`. This minimum comes from the
@@ -106,24 +109,55 @@ and the five security package updates listed below.
 
 ## Upstream nightly lint compatibility
 
-- Source: the two `StateProviderFactory::state_by_block_hash` documentation links
-  already present in the pristine v2.8.1 baseline.
+- Initial source: the two `StateProviderFactory::state_by_block_hash` documentation
+  links already present in the pristine v2.8.1 baseline.
 - PR #25's clippy jobs `146405330932` and `146405330815`, running Rust
   1.102.0-nightly (`d25cb0721`, 2026-12-06), reject `[StateProvider]` under
   `clippy::doc_markdown` and `-D warnings`.
-- Change only those two links to inline-code links. This is an upstream lint
-  compatibility fix with no protocol, runtime, dependency or workflow change;
-  lint enforcement remains enabled.
-- Validation: `reth-storage-api --lib --all-features` Clippy passes with both
+- The initial correction changes those links to inline-code links. Its focused
+  validation passed `reth-storage-api --lib --all-features` Clippy with both
   Rust 1.99.1 and the exact CI compiler commit via `nightly-2026-12-07`, with
   `-D warnings` and explicit `-D clippy::doc_markdown`. A standalone lint probe
-  with that nightly reports the two original errors and passes after the link
-  correction; every non-documentation source line is unchanged.
-- Scope: these checks run on macOS/aarch64, not the complete Linux workspace CI.
-  The nightly's existing `large_stack_frames` renamed-lint warning is nonfatal;
-  the workspace lint configuration is unchanged. Runtime tests are not repeated
-  for this documentation-only correction.
-- Remove when the selected upstream base includes the corrected links.
+  reproduced the original errors and passed after correction. These checks ran
+  on macOS/aarch64, not the complete Linux workspace CI.
+- Subsequent CI exposed more instances of nightly lint incompatibility. The
+  follow-up fixes documentation link formatting across affected modules and
+  applies behavior-preserving source lint fixes, including `std::mem::take` when
+  transferring the receipt buffer and borrowed string comparisons that avoid
+  allocating in a discovery configuration test. This is a class of compatibility
+  fixes, not a final count of affected links or source sites; source review and
+  validation of the follow-up batch are still in progress.
+- Lint enforcement remains enabled. The nightly's existing `large_stack_frames`
+  renamed-lint warning is nonfatal; the workspace lint configuration is unchanged.
+- Remove when the selected upstream base includes equivalent lint corrections.
+
+## CI follow-up
+
+The reported PR #25 CI results for head **`d8db066`** (the initial provider-link
+correction) passed unit, integration, e2e and state tests, documentation, MSRV,
+formatting, unused-dependency (`udeps`) and other build/lint checks. Clippy,
+`cargo deny`, and external-service jobs failed and prompted this follow-up.
+Those results belong to that head: validation of the new dependency, source and
+workflow batch is **pending**, and the earlier passes do not validate this batch.
+
+The compatible dependency updates preserve the five initial trust package updates
+and the Reth v2.8.1 / revm 43.0.3 / alloy-evm 0.39.0 family:
+
+- `libz-sys` 1.1.33 and `tokio` 1.53.3.
+- `url` 2.5.9 and its `form_urlencoded` dependency 1.2.3.
+- `zstd` 0.13.4 and 0.14.3, `zstd-safe` 7.4.0 and 8.2.0, and
+  `zstd-sys` 2.1.2+zstd.1.5.7.
+
+These updates do not establish a passing security scan. Findings involving
+`crypto-bigint` 0.5.5 and `curve25519-dalek` 4.1.3, plus `chrono`, `humantime` and
+`pin-utils`, remain unresolved. They are not ignored or claimed fixed by this
+batch; `cargo deny` and security validation still need follow-up.
+
+Cyclops remains enabled by default for `paradigmxyz/reth`. Forks opt in with the
+repository variable `CYCLOPS_AUDIT_ENABLED` set to `true`; `EVENTS_ARGS`,
+`EVENTS_KEY` and `EVENTS_CERT` secrets are mandatory when enabled. Existing event
+and caller gates still apply. A skipped Cyclops job is not a passed audit and
+provides no security-scan evidence.
 
 ## Dropped: fixes already included upstream
 
@@ -166,7 +200,7 @@ patch. The old documentation commits, merge commits, release/changelog changes
 and unrelated old branch history are likewise not migrated.
 
 
-## Validation on this migration
+## Initial migration validation
 
 The initial migration checks below use `cargo +1.99.1` and
 `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`. Set `CARGO_TARGET_DIR`
@@ -180,8 +214,9 @@ cargo +1.99.1 nextest run --locked --build-jobs 3 -j 3 \
   -E 'package(reth-engine-tree) | test(fetch::tests) | test(node_iter) | test(execute::tests) | test(stages::execution::tests)'
 ```
 
-The final run passes **298/298** tests (481 outside the selected scope are
-skipped):
+The final run of the **initial migration validation** passed **298/298** tests
+(481 outside the selected scope were skipped). This predates the CI follow-up
+batch above and is not a current global validation claim:
 
 - `reth-engine-tree`: 241 passed (all library tests).
 - `reth-evm`: 1 passed (the selected regression group).
@@ -189,7 +224,7 @@ skipped):
 - `reth-stages`: 10 passed (the selected regression group).
 - `reth-trie`: 2 passed (the selected regression group).
 
-Also passed:
+Also passed during initial migration validation:
 
 - `cargo +1.99.1 clippy --locked -j 3 -p reth-engine-tree -p reth-network
   -p reth-trie -p reth-evm -p reth-stages --lib --tests -- -D warnings`.
@@ -200,16 +235,19 @@ Also passed:
   rustfmt, as required by the repository's unstable formatting options.
 - `zepter run check`, `make lint-toml`, and `git diff --check`.
 - `git merge-base --is-ancestor d763342fa185e4e90ee79dc65f6a5706168b0bcb HEAD`.
-- Lockfile comparison: exactly the five security package versions above change;
-  no new package, EVM2 package, revm or alloy-evm version change.
+- Initial lockfile comparison: exactly the five certificate trust package
+  versions above changed; there was no new package, EVM2 package, revm or
+  alloy-evm version change. This comparison predates the additional compatible
+  dependency updates in the CI follow-up and does not describe the current diff.
 
 The first test builds exposed v2.8.1 fixture differences (`ForkchoiceUpdated`'s
 `cause`, persistence frontiers, reconstructed-state errors and the existing
 header-timeout reputation result). Those fixture expectations were adapted;
 production behavior was not changed to accommodate the tests.
 
-Not run: full-workspace/all-feature CI, binary release builds and container
-execution. `docker info` did not respond within a 10-second timeout, so the
+Not run during initial migration validation: full-workspace/all-feature CI,
+binary release builds and container execution. Subsequent CI evidence is recorded
+separately above. `docker info` did not respond within a 10-second timeout, so the
 runtime CA package guard was not executed here. Its source is identical to the
 old certificate patch; it still needs verification in a working Docker/Linux
 environment before publishing an image. The Cargo build reports the baseline

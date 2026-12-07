@@ -1,5 +1,15 @@
 //! clap [`Args`] for RPC related arguments.
 
+#![allow(
+    unfulfilled_lint_expectations,
+    reason = "Stack estimates and lint names vary by compiler; supported older compilers may emit neither diagnostic."
+)]
+#![expect(
+    clippy::large_stack_frames,
+    renamed_and_removed_lints,
+    reason = "Clap's Args derive generates large unoptimized stack frames; the legacy lint name supports older compilers."
+)]
+
 use crate::args::{
     types::{MaxU32, ZeroAsNoneU64},
     GasPriceOracleArgs, RpcStateCacheArgs,

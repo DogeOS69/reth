@@ -9417,6 +9417,7 @@ dependencies = [
  "alloy-rlp",
  "alloy-trie",
  "aquamarine",
+ "async-trait",
  "auto_impl",
  "codspeed-criterion-compat",
  "derive_more",

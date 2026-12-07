@@ -184,6 +184,36 @@ Cyclops remains enabled for `paradigmxyz/reth`; forks opt in through
 `EVENTS_CERT`. Existing event/caller gates remain. A skipped job supplies no
 security audit evidence.
 
+### Compact codec CI follow-up
+
+PR #26 at `d0413bccbc0c08829ae42f4d9bc65d8ddddedb51`, atop A1 PR #25,
+failed in compact-codec job `146515099110` at **Generate compact vectors**:
+the A1 base's `llvm-sys` 221.1.0 could not find native Polly. Installing HEAD's
+LLVM 23 before checking out the base left LLVM 22's runner libraries incomplete.
+
+The workflow now preserves HEAD's two Ubuntu LLVM installer scripts in
+`RUNNER_TEMP` before checking out the base. It reads the base's `Cargo.lock` to
+derive LLVM's major (`221.1.0` -> `22`) and invokes the preserved selective
+installer with that explicit version. This installs LLVM 22 development libraries
+and Polly, exports `LLVM_SYS_221_PREFIX` and `LLVM_CONFIG_PATH` through
+`GITHUB_ENV`, and selects the matching compiler/tool aliases. It never runs A1's
+old `llvm.sh all` installer, whose LLDB Python packages conflict across versions.
+After checking out the PR again, the normal HEAD helper installs LLVM 23 and
+restores its prefix/config and tool aliases before **Read vectors**. Each side
+therefore builds with its own toolchain. JIT, both codec compatibility commands,
+fixtures and expectations are unchanged; only the workflow and this document
+change.
+
+Local follow-up validation passes YAML parsing, `bash -n` for all five workflow
+run steps, unchanged codec-command/order assertions and `git diff --check`.
+A temporary mock runs the actual preserved HEAD helpers against A1's and HEAD's
+lockfiles with `sudo`, apt and system-symlink writes intercepted: LLVM 22/Polly,
+`LLVM_SYS_221_PREFIX`, LLVM 23/Polly restoration, `LLVM_SYS_231_PREFIX`, config
+paths, all five tool aliases and vector retention pass. The HEAD/main lockfile
+also selects LLVM 23 when used as the base. `actionlint` and `shellcheck` are not
+installed and were skipped. No real apt installation or Cargo build ran on this
+macOS host; a hosted codec CI rerun remains necessary.
+
 ## Phase B validation
 
 All checks below use Rust 1.100.0, `CARGO_BUILD_JOBS=3`,

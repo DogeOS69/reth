@@ -667,6 +667,22 @@ impl<Tx, Err, R: Send + Sync + 'static, H: evm2::EvmTypes> PayloadHandle<Tx, Err
     pub fn clone_transaction_receiver(&self) -> IndexedTxReceiver<Tx, Err> {
         self.transactions.clone()
     }
+
+    #[cfg(test)]
+    pub(super) fn empty_for_test() -> Self {
+        let (_, transactions) = crossbeam_channel::unbounded();
+        Self {
+            prewarm_handle: CacheTaskHandle {
+                saved_cache: None,
+                to_prewarm_task: None,
+                executed_tx_index: Default::default(),
+                prewarm_results: None,
+                cache_metrics: None,
+            },
+            transactions,
+            _span: Span::none(),
+        }
+    }
 }
 
 /// Access to the spawned [`PrewarmCacheTask`].

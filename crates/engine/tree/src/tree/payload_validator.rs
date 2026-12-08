@@ -17,9 +17,10 @@
 //!    sparse-trie job from [`TreeConfig`].
 //! 4. Spawn the payload processor. This always prepares transaction conversion and prewarming; a
 //!    streaming state-root job can provide a sink for prewarm and execution updates.
-//! 5. Execute the block. BAL payloads use the parallel BAL execute path only when state caching and
-//!    BAL parallel execution are enabled. Otherwise the regular executor still builds and validates
-//!    the BAL before post-execution consensus uses the decoded BAL hash.
+//! 5. Run state-dependent import checks on the resolved parent pre-state, then execute the block.
+//!    BAL payloads use the parallel BAL execute path only when state caching and BAL parallel
+//!    execution are enabled. Otherwise the regular executor still builds and validates the BAL
+//!    before post-execution consensus uses the decoded BAL hash.
 //! 6. Stop prewarming, terminate execution caching, spawn `hash-post-state`, await
 //!    `payload-convert` and `receipt-root`, then run post-execution consensus validation.
 //! 7. Resolve the state root by finishing the prepared job. The sparse-trie job falls back to
@@ -753,7 +754,7 @@ where
         debug!(target: "engine::tree::bal_execution_path", block = number, %hash, path, reason, "Executing block");
         let execute_block_start = Instant::now();
         let execution_result = if parallel_bal_execution {
-            self.execute_block_bal(env, &input, &handle, &make_state_provider)
+            self.execute_block_bal(env, &input, &parent_block, &handle, &make_state_provider)
         } else {
             let state_provider = make_state_provider(false);
             match state_provider {
@@ -761,6 +762,7 @@ where
                     state_provider,
                     env,
                     &input,
+                    &parent_block,
                     &mut handle,
                     execution_state_hook,
                     witness_request.as_ref().map(|_| (&mut witness, &state_provider_factory)),
@@ -1074,6 +1076,7 @@ where
         state_provider: S,
         env: ExecutionEnv<Evm>,
         input: &BlockOrPayload<T>,
+        parent: &SealedHeader<N::BlockHeader>,
         handle: &mut PayloadHandle<impl ExecutableTxFor<Evm>, Err, N::Receipt, EvmTypesFor<Evm>>,
         state_hook: Option<StateRootUpdateHook>,
         witness: Option<(
@@ -1093,6 +1096,14 @@ where
     {
         debug!(target: "engine::tree::payload_validator", "Executing block");
 
+        let mut db = StateProviderDatabase::new(state_provider);
+        self.evm_config.validate_block_pre_execution(
+            &mut db,
+            &env.evm_env,
+            input.parent_hash(),
+            parent,
+        )?;
+
         let transaction_count = input.transaction_count();
         let (receipt_tx, result_rx) = self.spawn_receipt_root_task(transaction_count);
         let executed_tx_index = Arc::clone(handle.executed_tx_index());
@@ -1109,7 +1120,6 @@ where
         let mut witness_db = None;
         let (output, senders, built_bal) = debug_span!(target: "engine::tree", "execute_block")
             .in_scope(|| {
-                let db = StateProviderDatabase::new(state_provider);
                 let evm = if witness.is_some() {
                     self.block_evm(
                         &evm_config,
@@ -1252,6 +1262,7 @@ where
         &self,
         env: ExecutionEnv<Evm>,
         input: &BlockOrPayload<T>,
+        parent: &SealedHeader<N::BlockHeader>,
         handle: &PayloadHandle<Tx, Err, N::Receipt, EvmTypesFor<Evm>>,
         make_state_provider: &MakeStateProvider,
     ) -> Result<
@@ -1267,6 +1278,13 @@ where
         V: PayloadValidator<T, Block = N::Block>,
     {
         debug!(target: "engine::tree::payload_validator", "Executing block via BAL path");
+
+        self.evm_config.validate_block_pre_execution(
+            &mut StateProviderDatabase::new(make_state_provider(false)?),
+            &env.evm_env,
+            input.parent_hash(),
+            parent,
+        )?;
 
         let (receipt_tx, result_rx) = self.spawn_receipt_root_task(env.transaction_count);
         let input_bal = env.decoded_bal.ok_or_else(|| {
@@ -2240,4 +2258,203 @@ struct ExecutedBal {
     alloy: BlockAccessList,
     /// evm2 form, shared with the executed block so consumers can reuse it.
     evm: Arc<EvmBal>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::payload_processor::PayloadHandle;
+    use alloy_consensus::Header;
+    use alloy_primitives::U256;
+    use evm2::evm::InMemoryDB;
+    use reth_chainspec::MAINNET;
+    use reth_engine_primitives::NoopInvalidBlockHook;
+    use reth_ethereum_consensus::EthBeaconConsensus;
+    use reth_ethereum_engine_primitives::EthEngineTypes;
+    use reth_ethereum_primitives::{Block, EthPrimitives, TransactionSigned};
+    use reth_evm::{
+        either::Either,
+        execute::{Executor, WithTxEnv},
+        Database, EvmEnvFor, TxEnvFor,
+    };
+    use reth_evm_ethereum::EthEvmConfig;
+    use reth_primitives_traits::{Block as _, Recovered, RecoveredBlock};
+    use reth_provider::test_utils::MockEthProvider;
+
+    #[derive(Clone, Debug)]
+    struct RejectingEvmConfig {
+        inner: EthEvmConfig,
+        parent: SealedHeader<Header>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl ConfigureEvm for RejectingEvmConfig {
+        type Primitives = EthPrimitives;
+        type Error = <EthEvmConfig as ConfigureEvm>::Error;
+        type NextBlockEnvCtx = <EthEvmConfig as ConfigureEvm>::NextBlockEnvCtx;
+        type BlockExecutorFactory = <EthEvmConfig as ConfigureEvm>::BlockExecutorFactory;
+        type BlockAssembler = <EthEvmConfig as ConfigureEvm>::BlockAssembler;
+
+        fn block_executor_factory(&self) -> &Self::BlockExecutorFactory {
+            panic!("execution must not begin before pre-import validation");
+        }
+
+        fn block_assembler(&self) -> &Self::BlockAssembler {
+            unreachable!()
+        }
+
+        fn evm_env(&self, header: &Header) -> Result<EvmEnvFor<Self>, Self::Error> {
+            self.inner.evm_env(header)
+        }
+
+        fn next_evm_env(
+            &self,
+            _: &Header,
+            _: &Self::NextBlockEnvCtx,
+        ) -> Result<EvmEnvFor<Self>, Self::Error> {
+            unreachable!()
+        }
+
+        fn context_for_block<'a>(
+            &self,
+            _: &'a SealedBlock<Block>,
+        ) -> Result<ExecutionCtxFor<'a, Self>, Self::Error>
+        where
+            Self: 'a,
+        {
+            unreachable!()
+        }
+
+        fn context_for_next_block(
+            &self,
+            _: &SealedHeader<Header>,
+            _: Self::NextBlockEnvCtx,
+        ) -> Result<ExecutionCtxFor<'_, Self>, Self::Error> {
+            unreachable!()
+        }
+
+        fn validate_block_pre_execution<DB: Database>(
+            &self,
+            db: &mut DB,
+            env: &EvmEnvFor<Self>,
+            parent_hash: B256,
+            parent: &SealedHeader<Header>,
+        ) -> Result<(), BlockExecutionError> {
+            assert_eq!(parent, &self.parent);
+            assert_eq!(parent_hash, parent.hash());
+            assert_eq!(env.block.number, parent.number + 1);
+            assert_eq!(db.get_storage(&Address::ZERO, &U256::ZERO).unwrap(), U256::ZERO);
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Err(BlockExecutionError::msg("pre-import rejected"))
+        }
+    }
+
+    impl ConfigureEngineEvm<alloy_rpc_types_engine::ExecutionData> for RejectingEvmConfig {
+        fn evm_env_for_payload(
+            &self,
+            _: &alloy_rpc_types_engine::ExecutionData,
+        ) -> Result<EvmEnvFor<Self>, Self::Error> {
+            unreachable!()
+        }
+
+        fn context_for_payload<'a>(
+            &self,
+            _: &'a alloy_rpc_types_engine::ExecutionData,
+        ) -> Result<ExecutionCtxFor<'a, Self>, Self::Error> {
+            unreachable!()
+        }
+
+        fn tx_iterator_for_payload(
+            &self,
+            payload: &alloy_rpc_types_engine::ExecutionData,
+        ) -> Result<impl ExecutableTxIterator<Self>, Self::Error> {
+            self.inner.tx_iterator_for_payload(payload)
+        }
+    }
+
+    #[tokio::test]
+    async fn pre_import_rejection_precedes_serial_and_bal_execution() {
+        for parallel_bal in [false, true] {
+            let provider = MockEthProvider::default();
+            let parent = SealedHeader::seal_slow(Header::default());
+            let config = RejectingEvmConfig {
+                inner: EthEvmConfig::mainnet(),
+                parent: parent.clone(),
+                calls: Default::default(),
+            };
+            let block = Block {
+                header: Header { number: 1, parent_hash: parent.hash(), ..Default::default() },
+                ..Default::default()
+            }
+            .seal_slow();
+            let env = ExecutionEnv {
+                evm_env: config.evm_env(block.header()).unwrap(),
+                ..ExecutionEnv::test_default()
+            };
+            let input = BlockOrPayload::<EthEngineTypes>::Block(
+                SealedBlockWithAccessList::from_block(block),
+            );
+            let runtime = reth_tasks::Runtime::test();
+            let validator = BasicEngineValidator::new(
+                provider.clone(),
+                Arc::new(EthBeaconConsensus::new(MAINNET.clone())),
+                config.clone(),
+                crate::tree::tests::MockEngineValidator,
+                TreeConfig::default(),
+                Box::new(NoopInvalidBlockHook::default()),
+                OverlayManager::new(runtime.state_trie_overlay_worker_pool()),
+                runtime,
+            );
+            let mut handle = PayloadHandle::<
+                WithTxEnv<TxEnvFor<RejectingEvmConfig>, Recovered<TransactionSigned>>,
+                std::io::Error,
+                _,
+                EvmTypesFor<RejectingEvmConfig>,
+            >::empty_for_test();
+            let make_provider = |_| -> ProviderResult<EvmStateProviderBox> {
+                Ok(Box::new(provider.latest()?.into_evm_state_provider()))
+            };
+            let result = if parallel_bal {
+                validator.execute_block_bal(env, &input, &parent, &handle, &make_provider)
+            } else {
+                validator.execute_block(
+                    make_provider(false).unwrap(),
+                    env,
+                    &input,
+                    &parent,
+                    &mut handle,
+                    None,
+                )
+            };
+            let Err(error) = result else { panic!("pre-import rejection must stop execution") };
+            assert_eq!(error.to_string(), "pre-import rejected");
+            assert_eq!(config.calls.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    #[test]
+    fn batch_executor_and_either_forward_pre_import_validation() {
+        let parent = SealedHeader::seal_slow(Header::default());
+        let config = RejectingEvmConfig {
+            inner: EthEvmConfig::mainnet(),
+            parent: parent.clone(),
+            calls: Default::default(),
+        };
+        let block = RecoveredBlock::new_unhashed(
+            Block {
+                header: Header { number: 1, parent_hash: parent.hash(), ..Default::default() },
+                ..Default::default()
+            },
+            vec![],
+        );
+        let make_executor = || config.batch_executor(InMemoryDB::default());
+        let mut executors = [Either::Left(make_executor()), Either::Right(make_executor())];
+        for executor in &mut executors {
+            assert_eq!(
+                executor.validate_block_pre_execution(&block, &parent).unwrap_err().to_string(),
+                "pre-import rejected"
+            );
+        }
+        assert_eq!(config.calls.load(Ordering::Relaxed), 2);
+    }
 }

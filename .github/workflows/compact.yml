@@ -42,7 +42,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
-      - run: .github/scripts/install_llvm.sh ubuntu
+      - name: Preserve PR LLVM installers
+        run: |
+          # Keep the selective installer across checkouts; older bases use llvm.sh all.
+          mkdir -p "$RUNNER_TEMP/compact-llvm"
+          cp .github/scripts/install_llvm.sh .github/scripts/install_llvm_ubuntu.sh "$RUNNER_TEMP/compact-llvm/"
       - uses: tempoxyz/gh-actions/vendor/dtolnay/rust-toolchain@d5402286a7abdfb7232173b3228d56473feb8a66 # 2026-09-29T02-04-45Z-d5402286
         with:
           toolchain: stable
@@ -57,6 +61,17 @@ jobs:
           # The default `git clean -ffdx` would delete the `target/` restored by rust-cache.
           clean: false
           persist-credentials: false
+      - name: Install base LLVM
+        run: |
+          # llvm-sys encodes LLVM's major/minor as its package major (e.g. 221 -> 22).
+          llvm_major=$(python3 -c '
+          import tomllib
+          with open("Cargo.lock", "rb") as f:
+              packages = tomllib.load(f)["package"]
+          version = next(p["version"] for p in packages if p["name"] == "llvm-sys")
+          print(int(version.split(".")[0]) // 10)
+          ')
+          "$RUNNER_TEMP/compact-llvm/install_llvm.sh" ubuntu "$llvm_major"
       # On `main` branch, generates test vectors and serializes them to disk using `Compact`.
       - name: Generate compact vectors
         run: |
@@ -66,6 +81,8 @@ jobs:
         with:
           clean: false
           persist-credentials: false
+      - name: Install PR LLVM
+        run: .github/scripts/install_llvm.sh ubuntu
       # On incoming merge try to read and decode previously generated vectors with `Compact`
       - name: Read vectors
         run: ${{ matrix.bin }} -- test-vectors compact --read

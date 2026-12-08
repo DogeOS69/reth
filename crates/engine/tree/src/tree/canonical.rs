@@ -154,8 +154,11 @@ where
         let new_head_number = canonical_header.number();
         let new_head_hash = canonical_header.hash();
 
-        // Update tree state with the new canonical head
-        self.state.tree_state.set_canonical_head(canonical_header.num_hash());
+        if new_head_number < current_head_number {
+            // A save already in flight may still advance the old disk tip. Finish it before
+            // reconstructing the ancestor and deciding which persisted blocks to remove.
+            self.wait_for_pending_persistence().map_err(ProviderError::other)?;
+        }
 
         // Handle the state update based on whether this is an unwind scenario
         if new_head_number < current_head_number {
@@ -198,9 +201,25 @@ where
         // Collect blocks that need to be removed from memory
         let old_blocks =
             self.collect_blocks_for_canonical_unwind(new_head_number, current_head_number);
+        let executed_block = self.canonical_block_by_hash(canonical_header.hash())?;
+        let remove_above = self.find_disk_reorg_for_head(canonical_header.num_hash())?;
 
-        // Load and apply the canonical ancestor block
-        self.apply_canonical_ancestor_via_reorg(canonical_header, old_blocks)
+        // Preparation reads must succeed before changing the head: the next persistence
+        // advance would otherwise truncate disk to a head that failed to load. Completion
+        // handling needs the proposed head to be installed before removal starts.
+        self.state.tree_state.set_canonical_head(canonical_header.num_hash());
+
+        // Do not publish the new head, acknowledge the rewind or start a payload job while
+        // disk still contains the old branch. Historical state providers read its changesets
+        // through mmap; truncating those files underneath a new reader invalidates its reads.
+        if let Some(new_tip_num) = remove_above {
+            self.remove_blocks(new_tip_num);
+        }
+        self.wait_for_pending_persistence().map_err(ProviderError::other)?;
+
+        // Publish the ancestor only after the backing disk state is consistent.
+        self.apply_canonical_ancestor_via_reorg(canonical_header, executed_block, old_blocks);
+        Ok(())
     }
 
     /// Collects blocks from memory that need to be removed during an unwind to a canonical block.
@@ -238,18 +257,19 @@ where
     fn apply_canonical_ancestor_via_reorg(
         &mut self,
         canonical_header: &SealedHeader<N::BlockHeader>,
+        executed_block: ExecutedBlock<N>,
         old_blocks: Vec<ExecutedBlock<N>>,
-    ) -> ProviderResult<()> {
+    ) {
         let new_head_hash = canonical_header.hash();
         let new_head_number = canonical_header.number();
 
-        // Load the canonical ancestor's block
-        let executed_block = self.canonical_block_by_hash(new_head_hash)?;
-        // Perform the reorg to properly handle the unwind, which also makes the canonical ancestor
-        // the canonical head.
+        // Perform the reorg to properly handle the unwind
         self.canonical_in_memory_state_writer
             .update_chain(NewCanonicalChain::Reorg { new: vec![executed_block], old: old_blocks });
-        self.metrics.engine.executed_blocks.set(self.state.tree_state.block_count() as f64);
+
+        // CRITICAL: Update the canonical head after the reorg
+        // This ensures get_canonical_head() returns the correct block
+        self.canonical_in_memory_state_writer.set_canonical_head(canonical_header.clone());
 
         debug!(
             target: "engine::tree",
@@ -257,8 +277,6 @@ where
             block_hash = ?new_head_hash,
             "Successfully loaded canonical ancestor into memory via reorg"
         );
-
-        Ok(())
     }
 
     /// Handles chain advance or same height scenarios.
@@ -269,8 +287,9 @@ where
         // Load the block into memory if it's not already present
         self.ensure_block_in_memory(canonical_header.number(), canonical_header.hash())?;
 
-        // Update the canonical head header, which loading the block did, but a block that was
-        // already in memory did not.
+        self.state.tree_state.set_canonical_head(canonical_header.num_hash());
+
+        // Update the canonical head header
         self.canonical_in_memory_state_writer.set_canonical_head(canonical_header.clone());
 
         Ok(())

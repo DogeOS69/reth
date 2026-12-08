@@ -277,6 +277,7 @@ impl<N: NetworkPrimitives> NetworkManager<N> {
             p2p_max_payload_size,
             rlpx_frame_size_width,
             required_block_hashes,
+            header_transform,
         } = config;
 
         // Sessions always compress with snappy, which needs `p2p` version 5 (EIP-706), so a lower
@@ -363,6 +364,7 @@ impl<N: NetworkPrimitives> NetworkManager<N> {
             discovery,
             peers_manager,
             Arc::clone(&num_active_peers),
+            header_transform,
         );
 
         let swarm = Swarm::new(incoming, sessions, state);

@@ -70,6 +70,9 @@ source lint fixes and Cyclops workflow gating; it adds no core or protocol chang
   succeeds before setting the tree head.
 - This is not a storage transaction: completion of an earlier save can evict
   persisted blocks, and failures after disk removal starts cannot roll it back.
+  Preparatory reads can fail without stopping the engine. A persistence wait or
+  completion error stops the engine before it handles another forkchoice update,
+  even if the current requester has canceled.
   Existing safe/finalized semantics remain unchanged.
 - Preserve the four regressions for ancestor reconstruction failure, disk-header
   preparation failure, same-height/advance loading failure, and waiting for disk

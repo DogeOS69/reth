@@ -4,6 +4,7 @@ use crate::{
     backfill::BackfillAction,
     engine::{DownloadRequest, EngineApiEvent},
     tree::{
+        error::ForkchoiceProcessingError,
         payload_validator::EngineValidator, EngineApiTreeHandler, TreeEvent, TreeOutcome,
         WaitForCaches,
     },
@@ -59,7 +60,7 @@ where
         &mut self,
         state: ForkchoiceState,
         attrs: Option<T::PayloadAttributes>,
-    ) -> ProviderResult<TreeOutcome<OnForkChoiceUpdated>> {
+    ) -> Result<TreeOutcome<OnForkChoiceUpdated>, ForkchoiceProcessingError> {
         trace!(target: "engine::tree", ?attrs, "invoked forkchoice update");
 
         // Record metrics
@@ -82,7 +83,7 @@ where
         }
 
         // Fallback that ensures to catch up to the network's state.
-        self.handle_missing_block(state)
+        self.handle_missing_block(state).map_err(Into::into)
     }
 
     /// Records metrics for forkchoice updated calls
@@ -216,7 +217,7 @@ where
         &mut self,
         state: ForkchoiceState,
         attrs: &Option<T::PayloadAttributes>,
-    ) -> ProviderResult<Option<TreeOutcome<OnForkChoiceUpdated>>> {
+    ) -> Result<Option<TreeOutcome<OnForkChoiceUpdated>>, ForkchoiceProcessingError> {
         // Check if the head is already part of the canonical chain
         if let Ok(Some(canonical_header)) = self.find_canonical_header(state.head_block_hash) {
             debug!(target: "engine::tree", head = canonical_header.number(), "fcu head block is already canonical");

@@ -32,23 +32,26 @@ use reth_chain_state::{
 use reth_chainspec::{ChainSpec, HOLESKY, MAINNET};
 use reth_concurrency::sync::thread;
 use reth_consensus::ConsensusError;
+use reth_db_common::init::init_genesis;
 use reth_engine_primitives::{
     BeaconForkChoiceUpdateError, ConsensusEngineHandle, EngineApiValidator, ForkchoiceStatus,
     NoopInvalidBlockHook, DEFAULT_BACKFILL_RUN_THRESHOLD,
 };
-use reth_errors::ProviderError;
+use reth_errors::{ProviderError, RethError, RethResult};
 use reth_ethereum_consensus::EthBeaconConsensus;
 use reth_ethereum_engine_primitives::{EthEngineTypes, EthPayloadAttributes, EthPayloadTypes};
 use reth_ethereum_primitives::{Block, EthPrimitives};
 use reth_evm_ethereum::MockEvmConfig;
 use reth_network_p2p::full_block::{SealedBlockWithAccessList, StartNumberMismatch};
+use reth_exex_types::FinishedExExHeight;
 use reth_payload_builder::PayloadServiceCommand;
 use reth_payload_primitives::{NewPayloadError, PayloadTypes};
 use reth_primitives_traits::{Block as _, RecoveredBlock, SealedBlock, SealedHeader};
 use reth_provider::{
-    test_utils::MockEthProvider, BalStoreHandle, BlockExecutionOutput, HeaderProvider,
-    InMemoryBalStore, RawBal,
+    test_utils::{create_test_provider_factory, MockEthProvider},
+    BalStoreHandle, BlockExecutionOutput, BlockNumReader, HeaderProvider, InMemoryBalStore, RawBal,
 };
+use reth_prune::Pruner;
 use reth_stages_api::{ControlFlow, StageCheckpoint, StageId};
 use reth_tasks::spawn_thread;
 use reth_trie_common::SortedTrieData;
@@ -2285,7 +2288,14 @@ async fn canonical_rewind_preparation_failure_preserves_head(missing_disk_header
                 .unwrap(),
             ops::ControlFlow::Continue(())
         );
-        assert!(rx.await.unwrap().is_err());
+        let Err(RethError::Provider(err)) = rx.await.unwrap() else {
+            panic!("expected a recoverable provider error");
+        };
+        if missing_disk_header {
+            assert_matches!(err, ProviderError::BlockHashNotFound(hash) if hash == missing_hash);
+        } else {
+            assert_matches!(err, ProviderError::StateForNumberNotFound(2));
+        }
 
         // A failed FCU still reaches this step in the engine loop. An early head change
         // would either start deleting the old branch or fail another header lookup here.
@@ -2403,7 +2413,8 @@ async fn canonical_advance_or_same_height_load_failure_preserves_head() {
         harness.tree.state.tree_state.blocks_by_hash.remove(&target.hash());
         assert_matches!(
             harness.tree.update_latest_block_to_canonical_ancestor(&target),
-            Err(ProviderError::StateForNumberNotFound(number)) if number == target.number()
+            Err(ForkchoiceProcessingError::Provider(ProviderError::StateForNumberNotFound(number)))
+                if number == target.number()
         );
         assert_eq!(harness.tree.state.tree_state.current_canonical_head, old_head.num_hash());
         assert_eq!(harness.tree.canonical_in_memory_state.get_canonical_head(), old_head);
@@ -2433,28 +2444,11 @@ async fn canonical_rewind_waits_for_disk_before_acknowledging_or_building() {
         let (payload_tx, mut payload_rx) = unbounded_channel();
         harness.tree.payload_builder = PayloadBuilderHandle::new(payload_tx);
         let (tx, mut rx) = oneshot::channel();
-        let payload_attrs = build_payload.then(|| alloy_rpc_types_engine::PayloadAttributes {
-            timestamp: ancestor.timestamp() + 1,
-            ..Default::default()
-        });
         let mut tree = harness.tree;
+        let message = canonical_rewind_fcu(&ancestor, build_payload, tx);
         let worker = std::thread::spawn(move || {
-            let _ = tree
-                .on_engine_message(FromEngine::Request(
-                    BeaconEngineMessage::ForkchoiceUpdated {
-                        cause: tracing::Span::none(),
-                        state: ForkchoiceState {
-                            head_block_hash: ancestor_num_hash.hash,
-                            safe_block_hash: B256::ZERO,
-                            finalized_block_hash: B256::ZERO,
-                        },
-                        payload_attrs,
-                        tx,
-                    }
-                    .into(),
-                ))
-                .unwrap();
-            tree
+            let result = tree.on_engine_message(message);
+            (tree, result)
         });
 
         // Hold the disk completion acknowledgement. Neither VALID nor a payload job may
@@ -2485,9 +2479,24 @@ async fn canonical_rewind_waits_for_disk_before_acknowledging_or_building() {
             drop(completion);
         }
 
-        let tree = worker.join().unwrap();
+        let (tree, result) = worker.join().unwrap();
         if !persistence_ok {
-            assert!(rx.await.unwrap().is_err(), "disk failure must not acknowledge the rewind");
+            assert_matches!(
+                result,
+                Err(InsertBlockFatalError::Provider(err))
+                    if matches!(
+                        err.downcast_other_ref::<AdvancePersistenceError>(),
+                        Some(AdvancePersistenceError::ChannelClosed)
+                    )
+            );
+            assert_matches!(
+                rx.await.unwrap(),
+                Err(RethError::Provider(err))
+                    if matches!(
+                        err.downcast_other_ref::<AdvancePersistenceError>(),
+                        Some(AdvancePersistenceError::ChannelClosed)
+                    )
+            );
             assert!(matches!(
                 payload_rx.try_recv(),
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty)
@@ -2495,6 +2504,7 @@ async fn canonical_rewind_waits_for_disk_before_acknowledging_or_building() {
             assert_eq!(canonical_state.get_canonical_head().num_hash(), old_head);
             continue;
         }
+        assert_matches!(result, Ok(ops::ControlFlow::Continue(())));
         assert_eq!(tree.persistence_state.last_persisted_block, ancestor_num_hash);
         assert!(!tree.persistence_state.in_progress());
         assert_eq!(canonical_state.get_canonical_head().num_hash(), ancestor_num_hash);
@@ -2509,6 +2519,194 @@ async fn canonical_rewind_waits_for_disk_before_acknowledging_or_building() {
         }
         assert!(response.await.unwrap().payload_status.is_valid());
     }
+}
+
+#[test]
+fn canonical_rewind_in_flight_save_failure_is_fatal_even_if_request_cancelled() {
+    let mut harness = TestHarness::new(MAINNET.clone());
+    let blocks: Vec<_> = harness.block_builder.get_executed_blocks(1..5).collect();
+    harness = harness.with_blocks(blocks.clone());
+    harness.tree.engine_kind = EngineApiKind::OpStack;
+    harness.tree.config = harness.tree.config.clone().with_unwind_canonical_header(true);
+    let old_head = blocks[3].recovered_block().num_hash();
+    let ancestor = blocks[1].recovered_block().clone_sealed_header();
+    harness.tree.persistence_state.finish(ancestor.num_hash(), ancestor.num_hash());
+    harness.tree.persist_blocks(SaveBlocksInput::new(
+        blocks[2..].to_vec(),
+        ancestor.number(),
+        ancestor.number(),
+        old_head.number,
+        old_head.number,
+    ));
+    let PersistenceAction::SaveBlocks(_, completion) =
+        harness.action_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+    else {
+        panic!("expected in-flight save");
+    };
+    drop(completion);
+
+    let (tx, rx) = oneshot::channel();
+    drop(rx);
+    assert_matches!(
+        harness.tree.on_engine_message(canonical_rewind_fcu(&ancestor, true, tx)),
+        Err(InsertBlockFatalError::Provider(err))
+            if matches!(
+                err.downcast_other_ref::<AdvancePersistenceError>(),
+                Some(AdvancePersistenceError::ChannelClosed)
+            )
+    );
+    assert_eq!(harness.tree.state.tree_state.current_canonical_head, old_head);
+    assert_eq!(harness.tree.canonical_in_memory_state.get_canonical_head().num_hash(), old_head);
+    assert_matches!(harness.action_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+    assert_matches!(
+        harness.payload_command_rx.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    );
+}
+
+#[test]
+fn canonical_rewind_cleanup_failure_stops_engine_before_retry() {
+    for cancel_request in [false, true] {
+        let disk = create_test_provider_factory();
+        let genesis = init_genesis(&disk).unwrap();
+        let mut block_builder = TestBlockBuilder::eth().with_state();
+        let finalized = block_builder.get_executed_block_with_number(1, genesis);
+        let finalized_header = finalized.recovered_block().clone_sealed_header();
+        let ancestor = block_builder.get_executed_block_with_number(2, finalized_header.hash());
+        let ancestor_header = ancestor.recovered_block().clone_sealed_header();
+        let old_tip = block_builder.get_executed_block_with_number(3, ancestor_header.hash());
+        let old_head = old_tip.recovered_block().num_hash();
+        let blocks = vec![finalized, ancestor, old_tip];
+        let mut harness = TestHarness::new(MAINNET.clone()).with_blocks(blocks.clone());
+        harness.tree.engine_kind = EngineApiKind::OpStack;
+        harness.tree.config = harness.tree.config.clone().with_unwind_canonical_header(true);
+        let canonical = harness.tree.canonical_in_memory_state.clone();
+        canonical.set_finalized(finalized_header.clone());
+        harness.tree.state.forkchoice_state_tracker.set_latest(
+            ForkchoiceState {
+                head_block_hash: old_head.hash,
+                safe_block_hash: B256::ZERO,
+                finalized_block_hash: finalized_header.hash(),
+            },
+            ForkchoiceStatus::Valid,
+        );
+
+        let (_exex_tx, exex_rx) = tokio::sync::watch::channel(FinishedExExHeight::NoExExs);
+        let pruner = Pruner::new_with_factory(disk.clone(), vec![], 5, 0, None, exex_rx);
+        let (metrics_tx, _metrics_rx) = unbounded_channel();
+        let persistence =
+            PersistenceHandle::<EthPrimitives>::spawn_service(disk.clone(), pruner, metrics_tx);
+        let (save_tx, save_rx) = crossbeam_channel::bounded(1);
+        persistence
+            .save_blocks(
+                SaveBlocksInput::new(blocks, 0, 0, old_head.number, old_head.number),
+                save_tx,
+            )
+            .unwrap();
+        let saved = save_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(saved.last_block, old_head);
+        harness.tree.persistence_state.finish(saved.last_block, saved.last_state_trie_block);
+
+        let (tx, rx) = oneshot::channel();
+        let mut response = Some(rx);
+        if cancel_request {
+            drop(response.take());
+        }
+        harness.to_tree_tx.send(canonical_rewind_fcu(&ancestor_header, true, tx)).unwrap();
+        let (exited_tx, exited_rx) = channel();
+        let mut tree = harness.tree;
+        let worker = std::thread::spawn(move || {
+            let exit = tree.run_until_exit();
+            exited_tx
+                .send((
+                    exit.is_none(),
+                    tree.state.tree_state.current_canonical_head,
+                    tree.persistence_state.last_persisted_block,
+                ))
+                .unwrap();
+        });
+
+        let PersistenceAction::RemoveBlocksAbove(number, completion) =
+            harness.action_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("expected disk unwind");
+        };
+        assert_eq!(number, ancestor_header.number());
+        let (retry_tx, mut retry_rx) = oneshot::channel();
+        harness.to_tree_tx.send(canonical_rewind_fcu(&ancestor_header, true, retry_tx)).unwrap();
+        // If the loop wrongly continues, let it exit after the queued retry.
+        let (terminate_tx, _terminate_rx) = oneshot::channel();
+        harness
+            .to_tree_tx
+            .send(FromEngine::Event(FromOrchestrator::Terminate { tx: terminate_tx }))
+            .unwrap();
+
+        // Hold the completion at the tree boundary until disk has committed the removal and
+        // the engine's next read of the finalized block number is set to fail.
+        let (removed_tx, removed_rx) = crossbeam_channel::bounded(1);
+        persistence.remove_blocks_above(number, removed_tx).unwrap();
+        let removed = removed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(removed.last_block, ancestor_header.num_hash());
+        assert_eq!(disk.sealed_header(number).unwrap().unwrap(), ancestor_header);
+        assert!(disk.sealed_header(old_head.number).unwrap().is_none());
+        harness.provider.fail_next_block_number_lookup(finalized_header.hash());
+        completion.send(removed).unwrap();
+
+        let (fatal_exit, tree_head, persisted_head) =
+            exited_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        worker.join().unwrap();
+        assert!(fatal_exit, "the engine must exit before handling the queued retry");
+        assert_eq!(tree_head, ancestor_header.num_hash());
+        assert_eq!(persisted_head, ancestor_header.num_hash());
+        assert_eq!(canonical.get_canonical_head().num_hash(), old_head);
+        assert_eq!(
+            harness.provider.block_number(finalized_header.hash()).unwrap(),
+            Some(finalized_header.number())
+        );
+        if let Some(response) = response {
+            assert_matches!(
+                response.blocking_recv().unwrap(),
+                Err(RethError::Provider(err))
+                    if matches!(
+                        err.downcast_other_ref::<AdvancePersistenceError>(),
+                        Some(AdvancePersistenceError::Provider(ProviderError::BlockHashNotFound(hash)))
+                            if *hash == finalized_header.hash()
+                    )
+            );
+        }
+        assert_matches!(retry_rx.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+        assert_matches!(
+            harness.payload_command_rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        );
+        assert_matches!(
+            harness.from_tree_rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        );
+    }
+}
+
+fn canonical_rewind_fcu(
+    ancestor: &SealedHeader<alloy_consensus::Header>,
+    build_payload: bool,
+    tx: oneshot::Sender<RethResult<OnForkChoiceUpdated>>,
+) -> FromEngine<EngineApiRequest<EthEngineTypes, EthPrimitives>, Block> {
+    FromEngine::Request(
+        BeaconEngineMessage::ForkchoiceUpdated {
+            cause: tracing::Span::none(),
+            state: ForkchoiceState {
+                head_block_hash: ancestor.hash(),
+                safe_block_hash: B256::ZERO,
+                finalized_block_hash: B256::ZERO,
+            },
+            payload_attrs: build_payload.then(|| alloy_rpc_types_engine::PayloadAttributes {
+                timestamp: ancestor.timestamp() + 1,
+                ..Default::default()
+            }),
+            tx,
+        }
+        .into(),
+    )
 }
 
 /// Test that verifies the happy path where a new payload extends the canonical chain

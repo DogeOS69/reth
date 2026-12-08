@@ -1,7 +1,7 @@
 //! Canonical chain updates of the engine API tree handler.
 
 use crate::{
-    tree::{payload_validator::EngineValidator, EngineApiTreeHandler, WaitForCaches},
+    tree::{error::ForkchoiceProcessingError, payload_validator::EngineValidator, EngineApiTreeHandler, WaitForCaches},
     FastInstant as Instant,
 };
 use alloy_consensus::BlockHeader;
@@ -157,7 +157,7 @@ where
         if new_head_number < current_head_number {
             // A save already in flight may still advance the old disk tip. Finish it before
             // reconstructing the ancestor and deciding which persisted blocks to remove.
-            self.wait_for_pending_persistence().map_err(ProviderError::other)?;
+            self.wait_for_pending_persistence()?;
         }
 
         // Handle the state update based on whether this is an unwind scenario
@@ -179,7 +179,7 @@ where
                 new_head_hash = ?new_head_hash,
                 "Advancing latest block to canonical ancestor"
             );
-            self.handle_chain_advance_or_same_height(canonical_header)
+            self.handle_chain_advance_or_same_height(canonical_header).map_err(Into::into)
         }
     }
 
@@ -215,7 +215,7 @@ where
         if let Some(new_tip_num) = remove_above {
             self.remove_blocks(new_tip_num);
         }
-        self.wait_for_pending_persistence().map_err(ProviderError::other)?;
+        self.wait_for_pending_persistence()?;
 
         // Publish the ancestor only after the backing disk state is consistent.
         self.apply_canonical_ancestor_via_reorg(canonical_header, executed_block, old_blocks);

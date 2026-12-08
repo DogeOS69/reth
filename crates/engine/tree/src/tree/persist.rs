@@ -67,7 +67,6 @@ where
                 self.config.persistence_backpressure_threshold()
     }
 
-    /// Helper method to remove blocks and set the persistence state. This ensures we keep track of
     /// Waits for disk operations on the dedicated persistence service.
     pub(super) fn wait_for_pending_persistence(&mut self) -> Result<(), AdvancePersistenceError> {
         while let Some((rx, start_time, _action)) = self.persistence_state.rx.take() {
@@ -77,7 +76,7 @@ where
         Ok(())
     }
 
-    /// the current persistence action while we're removing blocks.
+    /// Removes blocks and tracks the active persistence operation.
     pub(super) fn remove_blocks(&mut self, new_tip_num: u64) {
         debug!(target: "engine::tree", ?new_tip_num, last_persisted_block_number=?self.persistence_state.last_persisted_block.number, "Removing blocks using persistence task");
         if new_tip_num < self.persistence_state.last_persisted_block.number {

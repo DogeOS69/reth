@@ -57,8 +57,13 @@ identities match upstream exactly. No downstream EVM fork is substituted.
   successful downloaded-header responses before downloader validation/persistence.
   The default remains synchronous; errors bypass transformation. Header count and
   order remain the adapter's contract. Serving responses are unchanged.
-- Spawn transformations in the caller's tracing span. The only additional
-  dependency edge is the existing workspace `async-trait` in `reth-network`.
+- Spawn transformations in the caller's tracing span. `StateFetcher` owns the
+  transform tasks, skips closed downloader responses and cancels pending `map`
+  futures when the downloader cancels or the fetcher shuts down. Rollup's
+  `spawn_blocking` Rayon work can keep running after `map` is dropped. Stopping
+  work that has already started requires cooperation from the adapter. The only
+  additional dependency edge is the existing workspace `async-trait` in
+  `reth-network`.
 - Preserve A1's exact regressions for synchronous default delivery, transformed
   order and identity, and error bypass of a transform that would panic.
 - Remove after the historical-header compatibility window or an upstream equivalent.

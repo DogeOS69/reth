@@ -2,9 +2,11 @@
 
 ## Baseline and scope
 
-This branch starts at the unmodified upstream Reth **v2.8.1** commit
-`d763342fa185e4e90ee79dc65f6a5706168b0bcb` (the annotated tag object is
-`4cc0d7fd383157e1b681f91f3cf81c97976fe648`). The audited DogeOS source is
+PR #25 merged at `a4fa1c2dc4a97264af1078b6f412f27db07cb53c`. The former
+`reth-v2.8.1-base` branch was renamed to `reth-v2.8.1` after the merge. The
+canonical branch carries the patch queue based on pristine upstream Reth
+**v2.8.1** commit `d763342fa185e4e90ee79dc65f6a5706168b0bcb` (annotated tag
+object `4cc0d7fd383157e1b681f91f3cf81c97976fe648`). The audited DogeOS source is
 `005acc083ccad7c6d76b28e2da8cbe7593cc3a14` on `dogeos-reth/dogeos`, including its
 `UPSTREAM_PATCHES.md`. The previous fork was based on v2.0.0
 `eb4c15e5e36d8776d46629beae4c0a69af7ab04f`; that branch was not upgraded or merged.
@@ -148,7 +150,7 @@ source lint fixes and Cyclops workflow gating; it adds no core or protocol chang
 - Lint enforcement remains enabled elsewhere. The nightly's existing
   `large_stack_frames` renamed-lint warning is nonfatal; the workspace lint
   configuration is unchanged.
-- Final local validation passes on macOS/aarch64 with the existing `target-reth`
+- The recorded local lint validation passed on macOS/aarch64 with the existing `target-reth`
   cache, LLVM 22.1.8, dev/test debug information disabled and
   `RUSTFLAGS='-D warnings'`:
   - `reth-node-core --lib --all-features` Clippy on Rust 1.99.1 and the exact CI
@@ -225,7 +227,7 @@ The prior hosted CI observation reported successful Clippy, fmt, typos and crate
 only cargo-deny and its aggregates failed. Earlier CI results in this document remain
 historical. No hosted rerun after this policy change is claimed.
 
-### Current local policy validation
+### Historical local policy validation
 
 With cargo-deny 0.20.2, the exact command
 `cargo deny --locked --all-features --format json check all --hide-inclusion-graph`

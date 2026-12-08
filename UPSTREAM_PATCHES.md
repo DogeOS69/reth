@@ -8,20 +8,29 @@ commit `b9abbcc1b982755baa9021e6874e2e58936ca65f` (annotated tag object
 `reth-v2.11.0-base`. Existing PR #26 retains its published head branch name,
 `codex/phase-b-reth-v2.11.0`, and is retargeted to `reth-v2.11.0-base`.
 `codex/reth-v2.11.0-patch-stack` is only the local construction branch. The queue
-comprises five linear scoped patch commits covering network, engine, lints,
-dependencies and CI, plus the audit-document commit for this file: six commits
-in total once the document is committed, with no merge commits or A1 ancestry.
+at implementation head `c493a31` comprises five linear scoped patch commits
+covering network, engine, lints, dependencies and CI, plus its audit-document
+commit: six commits. The advisory-policy and lockfile follow-up below will become the
+seventh linear commit when published. The v2.11.0 base is unchanged, with no
+merge commits or A1 ancestry.
 
 A1 head `4fd8493705` on `codex/reth-v2.8.1-minimal` and its pristine v2.8.1 base
 `d763342fa185e4e90ee79dc65f6a5706168b0bcb` are historical source references only.
 A1's audit and validation remain available in that head's version of this
 document; its test and CI results do not establish Phase B validation.
 
-The former Phase B head `37ceb59e2716219d0ae1246285f7c850c3f9fc05` has exactly
-the same production, configuration and test blobs as this ported queue. The only
-tree difference is this document. Its Phase B validation evidence below therefore
-applies to the identical code/configuration/test tree; no test rebuild or hosted
-CI rerun of the new history is claimed.
+At implementation head `c493a31`, the ported queue had exactly the same
+production, test, Cargo manifest/lockfile and workflow blobs as former Phase B
+head `37ceb59e2716219d0ae1246285f7c850c3f9fc05`; only this audit document differed.
+With this follow-up, the differences are `deny.toml`, `Cargo.lock` and
+`UPSTREAM_PATCHES.md`. Production Rust, tests and workflows remain unchanged.
+Historical build/test evidence below does not validate the changed advisory
+policy or lockfile, or claim a hosted CI rerun of the new history.
+
+Existing downstream pins at adapter `0b8460` and node `7e6f560` select the
+`c493a31` implementation and remain unchanged. Reth's root lockfile and advisory
+policy do not propagate to consumers, so this follow-up requires no downstream
+pin changes; downstream files are outside its scope.
 
 The final fork diff is measured against v2.11.0, rather than treating the upstream
 release changes as custom patches. It retains downloaded-header transformation,
@@ -156,21 +165,76 @@ SHA audit is preserved in A1's document; obsolete v2.0 adapters are not restored
 - Upstream migrated to curve25519-dalek 5.0.0. The patched 5.1.0 resolves within
   the existing constraints with no other package version changes, so Phase B
   updates that lock entry. This is not the deferred A1 cross-major migration.
-- Preserve A1's advisory policy: deliberately remove v2.11.0's newly inherited
-  ignores for `RUSTSEC-2026-0387` (crypto-bigint) and `RUSTSEC-2026-0441`
-  (pin-utils). Existing A1 exceptions remain unchanged. Do not hide residual
-  advisories to make CI green.
+- Historical policy at `c493a31`: remove v2.11.0's newly inherited ignores for
+  `RUSTSEC-2026-0387` (crypto-bigint) and `RUSTSEC-2026-0441` (pin-utils), retaining
+  only the four existing A1 exceptions. The explicit user decision below
+  supersedes that earlier no-new-ignores policy.
 - The historical Phase B all-feature advisory scan, including curve25519-dalek 5.1.0, exits 1
   with four errors: `RUSTSEC-2026-0543` (chrono 0.4.45), `RUSTSEC-2026-0387`
   (crypto-bigint 0.5.5), `RUSTSEC-2026-0542` (humantime 2.4.0), and
   `RUSTSEC-2026-0441` (pin-utils 0.1.0), plus a yanked `pin-project-lite` 0.2.17 warning. The curve25519-dalek
   advisory is resolved by 5.1.0. The crypto-bigint and unmaintained-dependency
-  migrations remain deferred; the security gate remains failing without new
-  ignores. Evidence: `reth-advisories-curve51.jsonl` in the task directory.
+  migrations remained deferred; the security gate failed under that historical
+  policy without new ignores. Evidence: `reth-advisories-curve51.jsonl` in the task directory.
 - The default-feature scan panics in cargo-deny's krates 0.21.2 while resolving
   alloy-genesis's serde-bincode-compat. The all-feature scan completes and is the
   available advisory evidence. Neither a tool panic nor skipped Cyclops means
   that the security gate passed.
+
+## Accepted advisory risks (current user decision, 2026-12-07)
+
+For PR #26, the user explicitly chose to keep the current dependency stack and
+add the exact advisory-ID exceptions below, superseding the earlier instruction
+to keep these findings as blockers and add no ignores. This accepts security and
+maintenance risk; it does not fix the underlying issues or demonstrate that
+affected code is unreachable. The original four ignores remain unchanged.
+
+| Advisory | Package / accepted risk | Removal criterion |
+| --- | --- | --- |
+| `RUSTSEC-2026-0387` | crypto-bigint 0.5.5: timing variability in intended constant-time arithmetic; retain the current dependency stack while deferring migration. | Upgrade all affected dependency paths to a patched release (currently >=0.7.6), or remove the package, then remove the ignore and rescan. |
+| `RUSTSEC-2026-0543` | chrono: unmaintained; accept maintenance risk while retaining current dependency compatibility. | Replace/remove all affected dependency paths, or confirm the advisory is withdrawn, then remove the ignore and rescan. |
+| `RUSTSEC-2026-0542` | humantime: unmaintained; accept maintenance risk while retaining current dependency compatibility. | Replace/remove all affected dependency paths, or confirm the advisory is withdrawn, then remove the ignore and rescan. |
+| `RUSTSEC-2026-0441` | pin-utils: unmaintained; accept maintenance risk while retaining current dependency compatibility. | Replace/remove all affected dependency paths, or confirm the advisory is withdrawn, then remove the ignore and rescan. |
+
+PR #26 adds only these four exceptions. curve25519-dalek is already fixed at
+5.1.0 and has no `RUSTSEC-2026-0620` exception here.
+
+This follow-up changes exactly `deny.toml`, `Cargo.lock` and
+`UPSTREAM_PATCHES.md`. All other advisory, license, ban and source policy remains
+intact. Production Rust, tests, workflows, genesis and protocol files are unchanged.
+It does not create an exception for consumer DA zstd advisory `RUSTSEC-2026-0391`.
+A passing scan under these exceptions means the configured policy passed, not
+that the accepted vulnerabilities or maintenance risks were repaired.
+
+The prior hosted CI observation reported successful Clippy, fmt, typos and crate checks;
+only cargo-deny and its aggregates failed. Earlier CI results below remain
+historical. No hosted rerun after this policy change is claimed.
+
+### Current local policy validation
+
+With cargo-deny 0.20.2, the exact command
+`cargo deny --locked --all-features --format json check all --hide-inclusion-graph`
+exited **0** after the completed maintenance. Log:
+`/tmp/reth-pr26-deny-exceptions.jsonl`. Advisories, bans, licenses and sources
+all reported zero errors. Warnings: 73 bans duplicate-version diagnostics,
+one advisory diagnostic for yanked pin-project-lite 0.2.17, and one license
+parse diagnostic for the deprecated SPDX identifier `LGPL-3.0`; sources had
+zero warnings. The scan completed without the historical default-feature graph
+panic; `--all-features` matches the shared CI default.
+
+`RUSTSEC-2026-0649` and `RUSTSEC-2026-0650` are fixed by upgrading serde_json
+from 1.0.151 to 1.0.157, with its checksum updated; neither advisory is ignored.
+In B, the lockfile diff changes only serde_json's version and checksum; no
+other package version or dependency edge changes.
+
+The independent main rerun also passed: `/tmp/reth-pr26-deny-main.jsonl`,
+with zero errors in all four categories.
+
+TOML parsing, exact ignore-delta/all-other-policy comparison against HEAD, and
+`git diff --check` passed (exit 0). No full build or test run was completed for
+this maintenance follow-up. The temporary regression work was not completed
+and is not counted as passing. Earlier build/test and hosted CI results remain
+historical; they do not validate the updated lockfile.
 
 ## Retained: applicable A1 lint and fork CI corrections
 
@@ -229,15 +293,18 @@ lockfile also selected LLVM 23 when used as the base. `actionlint` and `shellche
 installed and were skipped. No real apt installation or Cargo build ran on this
 macOS host. Subsequently, compact-codec run `47787886806` **passed** on former
 head `37ceb59e2716219d0ae1246285f7c850c3f9fc05`. This is historical hosted
-success on the identical code/configuration/test tree, not a rerun of the new
-patch-queue history.
+success on the former lockfile with unchanged production Rust, tests and
+workflows; it does not validate the updated lockfile or advisory policy, or
+represent a rerun of the new patch-queue history.
 
-## Phase B validation (historical identical-tree evidence)
+## Phase B validation (historical implementation evidence)
 
 The results in this section were obtained on the former Phase B tree, culminating
 in head `37ceb59e2716219d0ae1246285f7c850c3f9fc05`; they were not rerun for this
-document-only history rebuild. Main confirmed that the ported queue differs from
-that head only in `UPSTREAM_PATCHES.md`.
+history rebuild or the accepted-risk policy follow-up. Main confirmed that
+`c493a31` differed from that head only in `UPSTREAM_PATCHES.md`; this follow-up
+also changes `deny.toml` and `Cargo.lock`, leaving production Rust, tests and
+workflows unchanged. The recorded results do not validate the updated lockfile.
 
 The recorded local checks below use Rust 1.100.0, `CARGO_BUILD_JOBS=3`,
 `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` and
@@ -269,24 +336,27 @@ git diff --cached --check
   about unused/unreachable-public lazy trie input helpers in this feature set.
 - Pinned full-tree rustfmt, zepter, TOML formatting and both whitespace checks
   pass. No unrelated source formatting was retained.
-- Upstream source/patch identity comparison passes; A1 and Phase B advisory
-  settings match exactly. Trie fix ancestry and zero custom trie diff are verified.
+- The historical upstream source/patch identity comparison passed; A1 and Phase B
+  advisory settings matched then. The current accepted exceptions differ because
+  Phase B already fixes curve25519-dalek. Trie fix ancestry and zero custom trie
+  diff are verified.
 - Focused `reth-evm`, `reth-engine-tree` and `reth-stages` library/test Clippy
   passes with `-D warnings` after the scoped RPC JS-interrupt binding fix above.
   The `reth-rpc --lib --features js-tracer` check also passes, compiling the
   feature-gated mutable binding and interrupt attachment path.
   The existing proc-macro-error2 2.0.1 future-incompatibility warning remains.
   No full-workspace Clippy or full-workspace tests were run.
-- The final security command is
+- The historical final security command was
   `cargo deny --locked --all-features --format json check advisories --hide-inclusion-graph`.
-  It exits **1** with the four advisory errors and yanked-package warning detailed
-  above. This remains an explicit security blocker, with no new advisory ignores.
-- The latest read-only hosted CI observation for former head `37ceb59` is
+  It exited **1** with the four advisory errors and yanked-package warning detailed
+  above. It was an explicit security blocker under the earlier no-new-ignores
+  policy, superseded by the accepted-risk decision above.
+- The historical read-only hosted CI observation for former head `37ceb59` is
   **30 SUCCESS / 8 SKIPPED / 3 FAILURE**. Compact-codec run `47787886806` passed,
   and all remaining build/test checks passed. The three failures were the
   cargo-deny scanner and its nested and top-level aggregates; the four advisory
-  blockers above remain unresolved. No new ignores were added. These are results
-  for the former head, not hosted validation of the rebuilt history.
+  findings above were unresolved and no new ignores had been added at that time.
+  These are results for the former head, not hosted validation of the rebuilt history.
 - Related historical consumer observations: node head `319794a25` had workspace
   SUCCESS in CI run `47790663630`, and adapter head `bf56` was green. These do
   not establish validation of future downstream pin updates.

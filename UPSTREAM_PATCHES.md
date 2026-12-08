@@ -177,18 +177,75 @@ lockfile selects 0.13.4. The node's unchanged DA codec requires exact zstd
 Reth's lockfile does not control the consumer lockfile. The node therefore retains
 zstd 0.13.3 with updated zstd-safe/sys, leaving the independent high-level
 `RUSTSEC-2026-0391` advisory unresolved. This batch makes no DA codec or protocol
-change and adds no security-gate exception.
+change; that earlier dependency batch added no security-gate exception.
 
-These updates do not establish a passing security scan. Findings involving
+Historical finding before the accepted-risk decision below: these dependency
+updates did not establish a passing security scan. Findings involving
 `crypto-bigint` 0.5.5 and `curve25519-dalek` 4.1.3, plus `chrono`, `humantime` and
-`pin-utils`, remain unresolved. They are not ignored or claimed fixed by this
-batch; `cargo deny` and security validation still need follow-up.
+`pin-utils`, were not ignored or fixed by that earlier batch. The current policy
+explicitly accepts those findings; the underlying issues remain unresolved.
 
 Cyclops remains enabled by default for `paradigmxyz/reth`. Forks opt in with the
 repository variable `CYCLOPS_AUDIT_ENABLED` set to `true`; `EVENTS_ARGS`,
 `EVENTS_KEY` and `EVENTS_CERT` secrets are mandatory when enabled. Existing event
 and caller gates still apply. A skipped Cyclops job is not a passed audit and
 provides no security-scan evidence.
+
+## Accepted advisory risks (current user decision, 2026-12-07)
+
+For PR #25, the user explicitly chose to keep the current dependency stack and
+add the exact advisory-ID exceptions below, superseding the earlier instruction
+to keep these findings as blockers and add no ignores. This accepts security and
+maintenance risk; it does not fix the underlying issues or demonstrate that
+affected code is unreachable. The original four ignores remain unchanged.
+
+| Advisory | Package / accepted risk | Removal criterion |
+| --- | --- | --- |
+| `RUSTSEC-2026-0387` | crypto-bigint 0.5.5: timing variability in intended constant-time arithmetic; retain the current dependency stack while deferring migration. | Upgrade all affected dependency paths to a patched release (currently >=0.7.6), or remove the package, then remove the ignore and rescan. |
+| `RUSTSEC-2026-0620` | curve25519-dalek 4.1.3: incorrect scalar multiplication in the AVX-512 backend; retain the current stack while deferring the major upgrade. No backend mitigation is established by this exception. | Upgrade all affected dependency paths to a patched release (currently >=5.1.0), or remove the package, then remove the ignore and rescan. |
+| `RUSTSEC-2026-0543` | chrono: unmaintained; accept maintenance risk while retaining current dependency compatibility. | Replace/remove all affected dependency paths, or confirm the advisory is withdrawn, then remove the ignore and rescan. |
+| `RUSTSEC-2026-0542` | humantime: unmaintained; accept maintenance risk while retaining current dependency compatibility. | Replace/remove all affected dependency paths, or confirm the advisory is withdrawn, then remove the ignore and rescan. |
+| `RUSTSEC-2026-0441` | pin-utils: unmaintained; accept maintenance risk while retaining current dependency compatibility. | Replace/remove all affected dependency paths, or confirm the advisory is withdrawn, then remove the ignore and rescan. |
+
+This follow-up changes exactly `deny.toml`, `Cargo.lock` and
+`UPSTREAM_PATCHES.md`. All other advisory, license, ban and source policy remains
+intact. Production Rust, tests, workflows, genesis and protocol files are unchanged.
+It does not create an exception for consumer DA zstd advisory `RUSTSEC-2026-0391`.
+A passing scan under these exceptions means the configured policy passed, not
+that the accepted vulnerabilities or maintenance risks were repaired.
+
+The prior hosted CI observation reported successful Clippy, fmt, typos and crate checks;
+only cargo-deny and its aggregates failed. Earlier CI results in this document remain
+historical. No hosted rerun after this policy change is claimed.
+
+### Current local policy validation
+
+With cargo-deny 0.20.2, the exact command
+`cargo deny --locked --all-features --format json check all --hide-inclusion-graph`
+exited **0** after the completed maintenance. Log:
+`/tmp/reth-pr25-deny-doc-final.jsonl` (rerun after restoring the original syn
+edge). Advisories, bans, licenses and sources
+all reported zero errors. Warnings: 56 bans duplicate-version diagnostics,
+one advisory diagnostic for yanked pin-project-lite 0.2.17, and one license
+parse diagnostic for the deprecated SPDX identifier `LGPL-3.0`; sources had
+zero warnings. The scan completed without the historical default-feature graph
+panic; `--all-features` matches the shared CI default.
+
+`RUSTSEC-2026-0649` and `RUSTSEC-2026-0650` are fixed by upgrading serde_json
+from 1.0.151 to 1.0.157, with its checksum updated; neither advisory is ignored.
+serde_json adds an edge to the already-present foldhash 0.2.0 package.
+No other package version or dependency edge changes. The original
+`data-encoding-macro-internal` 0.1.19 edge to syn 3.0.6 is retained and accepted
+by `cargo metadata --locked --all-features --format-version 1` (exit 0).
+
+The independent main rerun also passed: `/tmp/reth-pr25-deny-main.jsonl`
+(before the syn-edge restoration), with zero errors in all four categories.
+
+TOML parsing, exact ignore-delta/all-other-policy comparison against HEAD, and
+`git diff --check` passed (exit 0). No full build or test run was completed for
+this maintenance follow-up. The temporary regression work was not completed
+and is not counted as passing. Earlier build/test and hosted CI results remain
+historical; they do not validate the updated lockfile.
 
 ## Dropped: fixes already included upstream
 

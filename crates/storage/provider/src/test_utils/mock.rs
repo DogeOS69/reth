@@ -64,6 +64,8 @@ pub struct MockEthProvider<T: NodePrimitives = EthPrimitives, ChainSpec = reth_c
     pub blocks: Arc<Mutex<B256Map<T::Block>>>,
     /// Local header store
     pub headers: Arc<Mutex<B256Map<<T::Block as Block>::Header>>>,
+    /// Hash whose next block number lookup should fail.
+    block_number_read_failure: Arc<Mutex<Option<B256>>>,
     /// Local receipt store indexed by block number
     pub receipts: Arc<Mutex<HashMap<BlockNumber, Vec<T::Receipt>>>>,
     /// Local account store
@@ -127,6 +129,7 @@ where
         Self {
             blocks: self.blocks.clone(),
             headers: self.headers.clone(),
+            block_number_read_failure: self.block_number_read_failure.clone(),
             receipts: self.receipts.clone(),
             accounts: self.accounts.clone(),
             chain_spec: self.chain_spec.clone(),
@@ -157,6 +160,7 @@ impl<T: NodePrimitives> MockEthProvider<T, reth_chainspec::ChainSpec> {
         Self {
             blocks: Default::default(),
             headers: Default::default(),
+            block_number_read_failure: Default::default(),
             receipts: Default::default(),
             accounts: Default::default(),
             chain_spec: Arc::new(reth_chainspec::ChainSpecBuilder::mainnet().build()),
@@ -185,6 +189,11 @@ impl<T: NodePrimitives, ChainSpec> MockEthProvider<T, ChainSpec> {
     /// Allows database provider creation to return this mock.
     pub fn enable_database_provider(&self) {
         self.database_provider_available.store(true, Ordering::Relaxed);
+    }
+
+    /// Makes the next block number lookup for this hash return a provider error.
+    pub fn fail_next_block_number_lookup(&self, hash: B256) {
+        *self.block_number_read_failure.lock() = Some(hash);
     }
 
     /// Makes snap state reads return provider errors when `fail` is true.
@@ -334,6 +343,7 @@ impl<T: NodePrimitives, ChainSpec> MockEthProvider<T, ChainSpec> {
         MockEthProvider {
             blocks: self.blocks,
             headers: self.headers,
+            block_number_read_failure: self.block_number_read_failure,
             receipts: self.receipts,
             accounts: self.accounts,
             chain_spec: Arc::new(chain_spec),
@@ -900,6 +910,13 @@ impl<T: NodePrimitives, ChainSpec: Send + Sync + 'static> BlockNumReader
     }
 
     fn block_number(&self, hash: B256) -> ProviderResult<Option<alloy_primitives::BlockNumber>> {
+        let mut failed_lookup = self.block_number_read_failure.lock();
+        if *failed_lookup == Some(hash) {
+            *failed_lookup = None;
+            return Err(ProviderError::BlockHashNotFound(hash));
+        }
+        drop(failed_lookup);
+
         let lock = self.headers.lock();
         Ok(lock.get(&hash).map(|header| header.number()))
     }

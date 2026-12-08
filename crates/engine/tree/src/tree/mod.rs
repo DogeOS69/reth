@@ -12,7 +12,8 @@ use alloy_rpc_types_engine::{
     ForkchoiceState, PayloadStatus, PayloadStatusEnum, PayloadValidationError,
 };
 use error::{
-    InsertBlockError, InsertBlockFatalError, InsertBlockProcessingError, InsertBlockValidationError,
+    ForkchoiceProcessingError, InsertBlockError, InsertBlockFatalError, InsertBlockProcessingError,
+    InsertBlockValidationError,
 };
 use reth_chain_state::{
     CanonicalInMemoryState, ExecutedBlock, ExecutionTimingStats, NewCanonicalChain,
@@ -580,7 +581,7 @@ where
                         Ok(ops::ControlFlow::Break(tx)) => return Some(tx),
                         Ok(ops::ControlFlow::Continue(())) => {}
                         Err(fatal) => {
-                            error!(target: "engine::tree", %fatal, "insert block fatal error");
+                            error!(target: "engine::tree", %fatal, "Fatal engine message handling error");
                             return None
                         }
                     }
@@ -977,21 +978,13 @@ where
         Ok(Some(NewCanonicalChain::Reorg { new: new_chain, old: old_chain }))
     }
 
-    /// Updates the latest block state to the specified canonical ancestor.
+    /// Makes the specified canonical ancestor the latest block, unwinding the chain if needed.
     ///
-    /// This method ensures that the latest block tracks the given canonical header by resetting
-    ///
-    /// # Arguments
-    /// * `canonical_header` - The canonical header to set as the new head
-    ///
-    /// # Returns
-    /// * `ProviderResult<()>` - Ok(()) on success, error if state update fails
-    ///
-    /// Caution: This unwinds the canonical chain
+    /// A failure while waiting for persistence or handling its completion is fatal to the tree.
     fn update_latest_block_to_canonical_ancestor(
         &mut self,
         canonical_header: &SealedHeader<N::BlockHeader>,
-    ) -> ProviderResult<()> {
+    ) -> Result<(), ForkchoiceProcessingError> {
         debug!(target: "engine::tree", head = ?canonical_header.num_hash(), "Update latest block to canonical ancestor");
         let current_head_number = self.state.tree_state.canonical_block_number();
         let new_head_number = canonical_header.number();
@@ -1000,11 +993,8 @@ where
         if new_head_number < current_head_number {
             // A save already in flight may still advance the old disk tip. Finish it before
             // reconstructing the ancestor and deciding which persisted blocks to remove.
-            self.wait_for_pending_persistence().map_err(ProviderError::other)?;
-        }
+            self.wait_for_pending_persistence()?;
 
-        // Handle the state update based on whether this is an unwind scenario
-        if new_head_number < current_head_number {
             debug!(
                 target: "engine::tree",
                 current_head = current_head_number,
@@ -1022,7 +1012,7 @@ where
                 new_head_hash = ?new_head_hash,
                 "Advancing latest block to canonical ancestor"
             );
-            self.handle_chain_advance_or_same_height(canonical_header)
+            self.handle_chain_advance_or_same_height(canonical_header).map_err(Into::into)
         }
     }
 
@@ -1032,7 +1022,7 @@ where
         &mut self,
         current_head_number: u64,
         canonical_header: &SealedHeader<N::BlockHeader>,
-    ) -> ProviderResult<()> {
+    ) -> Result<(), ForkchoiceProcessingError> {
         let new_head_number = canonical_header.number();
         debug!(
             target: "engine::tree",
@@ -1058,7 +1048,7 @@ where
         if let Some(new_tip_num) = remove_above {
             self.remove_blocks(new_tip_num);
         }
-        self.wait_for_pending_persistence().map_err(ProviderError::other)?;
+        self.wait_for_pending_persistence()?;
 
         // Publish the ancestor only after the backing disk state is consistent.
         self.apply_canonical_ancestor_via_reorg(canonical_header, executed_block, old_blocks);
@@ -1167,13 +1157,13 @@ where
     /// These responses should adhere to the [Engine API Spec for
     /// `engine_forkchoiceUpdated`](https://github.com/ethereum/execution-apis/blob/main/src/engine/paris.md#specification-1).
     ///
-    /// Returns an error if an internal error occurred like a database error.
+    /// Returns an error if an internal read fails or persistence cannot complete.
     #[instrument(level = "debug", target = "engine::tree", skip_all, fields(head = % state.head_block_hash, safe = % state.safe_block_hash,finalized = % state.finalized_block_hash))]
     fn on_forkchoice_updated(
         &mut self,
         state: ForkchoiceState,
         attrs: Option<T::PayloadAttributes>,
-    ) -> ProviderResult<TreeOutcome<OnForkChoiceUpdated>> {
+    ) -> Result<TreeOutcome<OnForkChoiceUpdated>, ForkchoiceProcessingError> {
         trace!(target: "engine::tree", ?attrs, "invoked forkchoice update");
 
         // Record metrics
@@ -1196,7 +1186,7 @@ where
         }
 
         // Fallback that ensures to catch up to the network's state.
-        self.handle_missing_block(state)
+        self.handle_missing_block(state).map_err(Into::into)
     }
 
     /// Records metrics for forkchoice updated calls
@@ -1317,7 +1307,7 @@ where
         &mut self,
         state: ForkchoiceState,
         attrs: &Option<T::PayloadAttributes>,
-    ) -> ProviderResult<Option<TreeOutcome<OnForkChoiceUpdated>>> {
+    ) -> Result<Option<TreeOutcome<OnForkChoiceUpdated>>, ForkchoiceProcessingError> {
         // Check if the head is already part of the canonical chain
         if let Ok(Some(canonical_header)) = self.find_canonical_header(state.head_block_hash) {
             debug!(target: "engine::tree", head = canonical_header.number(), "fcu head block is already canonical");
@@ -1683,7 +1673,18 @@ where
                                 let has_attrs = payload_attrs.is_some();
 
                                 let start = Instant::now();
-                                let mut output = self.on_forkchoice_updated(state, payload_attrs);
+                                let (mut output, fatal) = match self
+                                    .on_forkchoice_updated(state, payload_attrs)
+                                {
+                                    Ok(outcome) => (Ok(outcome), None),
+                                    Err(ForkchoiceProcessingError::Provider(err)) => {
+                                        (Err(err), None)
+                                    }
+                                    Err(ForkchoiceProcessingError::Persistence(err)) => {
+                                        let err = ProviderError::other(err);
+                                        (Err(err.clone()), Some(InsertBlockFatalError::from(err)))
+                                    }
+                                };
 
                                 if let Ok(res) = &mut output {
                                     // track last received forkchoice state
@@ -1720,6 +1721,10 @@ where
                                         .failed_forkchoice_updated_response_deliveries
                                         .increment(1);
                                     warn!(target: "engine::tree", ?state, elapsed=?start.elapsed(), "Failed to deliver forkchoiceUpdated response, receiver dropped (request cancelled): {err:?}");
+                                }
+
+                                if let Some(fatal) = fatal {
+                                    return Err(fatal)
                                 }
                             }
                             BeaconEngineMessage::NewPayload { cause, payload, tx } => {

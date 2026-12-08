@@ -122,6 +122,9 @@ identities match upstream exactly. No downstream EVM fork is substituted.
   succeeds before changing the tracked head.
 - This is not a storage transaction: finishing an earlier save can evict persisted
   blocks, and failures after removal starts cannot roll back disk mutations.
+  Preparatory reads can fail without stopping the engine. A persistence wait or
+  completion error stops the engine before it handles another forkchoice update,
+  even if the current requester has canceled.
   Safe/finalized semantics are unchanged. The engine thread waits on the existing
   dedicated persistence service; this patch does not add a new timeout/shutdown API.
 - Preserve all four A1 regressions: ancestor reconstruction failure, disk-header

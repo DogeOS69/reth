@@ -2,42 +2,42 @@
 
 ## Phase B baseline and scope
 
-Phase B is a clean ported patch queue directly on upstream Reth **v2.11.0**,
-commit `b9abbcc1b982755baa9021e6874e2e58936ca65f` (annotated tag object
-`5aa1de6209144cf839a7bbf1a3b40e4664685bff`). The base branch is
-`reth-v2.11.0-base`. Existing PR #26 retains its published head branch name,
-`codex/phase-b-reth-v2.11.0`, and is retargeted to `reth-v2.11.0-base`.
-`codex/reth-v2.11.0-patch-stack` is only the local construction branch. The queue
-at implementation head `c493a31` comprises five linear scoped patch commits
-covering network, engine, lints, dependencies and CI, plus its audit-document
-commit: six commits. The advisory-policy and lockfile follow-up below will become the
-seventh linear commit when published. The v2.11.0 base is unchanged, with no
-merge commits or A1 ancestry.
+PR #26 merged at `a5c9d8806d2aba65b95154dcc3d512ec92bf1fe5`. The former
+`reth-v2.11.0-base` branch was renamed to `reth-v2.11.0` after the merge.
+The canonical branch carries the Phase B patch queue directly on pristine
+upstream Reth **v2.11.0**, commit `b9abbcc1b982755baa9021e6874e2e58936ca65f`
+(annotated tag object `5aa1de6209144cf839a7bbf1a3b40e4664685bff`), without
+A1 ancestry.
 
-A1 head `4fd8493705` on `codex/reth-v2.8.1-minimal` and its pristine v2.8.1 base
-`d763342fa185e4e90ee79dc65f6a5706168b0bcb` are historical source references only.
-A1's audit and validation remain available in that head's version of this
-document; its test and CI results do not establish Phase B validation.
+The pre-merge implementation at `c493a31fcfd415fdf72edcb7b09482d592aeae69`
+contained five scoped patch commits and its audit-document commit. The
+advisory-policy and lockfile follow-up `c9a74c474` was the seventh commit.
+The merged history also includes rewind persistence error handling
+(`498a13e885`) and cancellation of abandoned header transforms
+(`a5c9d8806d`).
 
-At implementation head `c493a31`, the ported queue had exactly the same
-production, test, Cargo manifest/lockfile and workflow blobs as former Phase B
-head `37ceb59e2716219d0ae1246285f7c850c3f9fc05`; only this audit document differed.
-With this follow-up, the differences are `deny.toml`, `Cargo.lock` and
-`UPSTREAM_PATCHES.md`. Production Rust, tests and workflows remain unchanged.
-Historical build/test evidence below does not validate the changed advisory
-policy or lockfile, or claim a hosted CI rerun of the new history.
+A1 head `4fd8493705` on `codex/reth-v2.8.1-minimal` and pristine upstream
+v2.8.1 `d763342fa185e4e90ee79dc65f6a5706168b0bcb` identify the historical A1
+audit and validation. See the Phase B evidence below for the corresponding
+tested Phase B revisions.
 
-Existing downstream pins at adapter `0b8460` and node `7e6f560` select the
-`c493a31` implementation and remain unchanged. Reth's root lockfile and advisory
-policy do not propagate to consumers, so this follow-up requires no downstream
-pin changes; downstream files are outside its scope.
+At implementation head `c493a31`, only this audit document differed from
+the former Phase B head `37ceb59e2716219d0ae1246285f7c850c3f9fc05`.
+The subsequent advisory follow-up also changed `deny.toml` and `Cargo.lock`.
+The merged source includes the two further runtime fixes above, so the
+historical build and test results retain their original revision identities.
 
-The final fork diff is measured against v2.11.0, rather than treating the upstream
-release changes as custom patches. It retains downloaded-header transformation,
-state-dependent import validation, canonical rewind preparation and disk
-completion, runtime certificate packaging, compatible dependency/security fixes,
-and the applicable A1 lint and fork-CI corrections. It adds no DogeOS protocol,
-core, guest, or vendored libmdbx changes.
+Historical downstream revisions adapter `0b8460` and node `7e6f560` pinned
+`c493a31`. Consumers updating to the merged Reth revision must select it
+consistently across the node and adapter. Reth's root lockfile and advisory
+policy apply to its own workspace.
+
+The fork diff is measured against pristine upstream v2.11.0. It retains
+downloaded-header transformation, state-dependent import validation, canonical
+rewind preparation and disk completion, runtime certificate packaging,
+compatible dependency/security fixes, and applicable A1 lint and fork-CI
+corrections. DogeOS protocol, core, guest and vendored libmdbx code are outside
+the patch queue.
 
 The EVM migration comes entirely from the official release: workspace evm2,
 evm2-inspectors and evm2-jit use revision
@@ -218,7 +218,7 @@ The prior hosted CI observation reported successful Clippy, fmt, typos and crate
 only cargo-deny and its aggregates failed. Earlier CI results below remain
 historical. No hosted rerun after this policy change is claimed.
 
-### Current local policy validation
+### Historical local policy validation
 
 With cargo-deny 0.20.2, the exact command
 `cargo deny --locked --all-features --format json check all --hide-inclusion-graph`
@@ -286,9 +286,9 @@ old `llvm.sh all` installer, whose LLDB Python packages conflict across versions
 After checking out the PR again, the normal HEAD helper installs LLVM 23 and
 restores its prefix/config and tool aliases before **Read vectors**. Each side
 therefore builds with its own toolchain. JIT, both codec compatibility commands,
-fixtures and expectations are unchanged by that CI correction. The current
-`reth-v2.11.0-base` and patch-queue head both select LLVM 23; the LLVM 22/23
-mismatch describes the historical A1-based comparison only.
+fixtures and expectations are unchanged by that CI correction. The pristine
+v2.11.0 base and the merged `reth-v2.11.0` branch both select LLVM 23. The
+LLVM 22/23 mismatch occurred in the historical A1-based comparison.
 
 Historical local follow-up validation passed YAML parsing, `bash -n` for all
 five workflow run steps, unchanged codec-command/order assertions and
@@ -310,9 +310,10 @@ represent a rerun of the new patch-queue history.
 The results in this section were obtained on the former Phase B tree, culminating
 in head `37ceb59e2716219d0ae1246285f7c850c3f9fc05`; they were not rerun for this
 history rebuild or the accepted-risk policy follow-up. Main confirmed that
-`c493a31` differed from that head only in `UPSTREAM_PATCHES.md`; this follow-up
-also changes `deny.toml` and `Cargo.lock`, leaving production Rust, tests and
-workflows unchanged. The recorded results do not validate the updated lockfile.
+`c493a31` differed from that head only in `UPSTREAM_PATCHES.md`. The later
+advisory follow-up also changed `deny.toml` and `Cargo.lock`. The merged Reth
+revision includes the subsequent network and engine fixes, and the recorded
+results apply to the tested tree and lockfile above.
 
 The recorded local checks below use Rust 1.100.0, `CARGO_BUILD_JOBS=3`,
 `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` and

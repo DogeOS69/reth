@@ -31,7 +31,10 @@ use std::{
     },
     task::{Context, Poll},
 };
-use tokio::sync::{mpsc, mpsc::UnboundedSender, oneshot};
+use tokio::{
+    sync::{mpsc, mpsc::UnboundedSender, oneshot},
+    task::{JoinError, JoinSet},
+};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tracing::Instrument;
 
@@ -73,6 +76,9 @@ pub struct StateFetcher<N: NetworkPrimitives = EthNetworkPrimitives> {
     download_requests_tx: UnboundedSender<DownloadRequest<N>>,
     /// Optional transform applied to headers received from peers.
     header_transform: Option<Arc<dyn HeaderTransform<N::BlockHeader>>>,
+    /// Header response transforms running independently of peer scheduling. Dropping the set
+    /// aborts any remaining transforms.
+    header_transform_tasks: JoinSet<()>,
 }
 
 // === impl StateSyncer ===
@@ -97,6 +103,7 @@ impl<N: NetworkPrimitives> StateFetcher<N> {
             download_requests_rx: UnboundedReceiverStream::new(download_requests_rx),
             download_requests_tx,
             header_transform,
+            header_transform_tasks: JoinSet::new(),
         }
     }
 
@@ -245,6 +252,10 @@ impl<N: NetworkPrimitives> StateFetcher<N> {
 
     /// Advance the state the syncer
     pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<FetchAction> {
+        while let Poll::Ready(Some(result)) = self.header_transform_tasks.poll_join_next(cx) {
+            log_header_transform_task_error(result);
+        }
+
         // drain buffered actions first
         loop {
             let no_peers_available = match self.poll_action() {
@@ -390,6 +401,10 @@ impl<N: NetworkPrimitives> StateFetcher<N> {
         peer_id: PeerId,
         res: RequestResult<Vec<N::BlockHeader>>,
     ) -> Option<BlockResponseOutcome> {
+        while let Some(result) = self.header_transform_tasks.try_join_next() {
+            log_header_transform_task_error(result);
+        }
+
         let is_error = res.is_err();
         let maybe_reputation_change = res.reputation_change_err();
 
@@ -398,19 +413,27 @@ impl<N: NetworkPrimitives> StateFetcher<N> {
         let is_likely_bad_response =
             resp.as_ref().is_some_and(|r| res.is_likely_bad_headers_response(&r.request));
 
-        if let Some(resp) = resp {
-            match (self.header_transform.clone(), res) {
+        if let Some(Request { mut response, .. }) = resp &&
+            !response.is_closed()
+        {
+            match (&self.header_transform, res) {
                 (Some(header_transform), Ok(headers)) => {
-                    tokio::spawn(
+                    let header_transform = Arc::clone(header_transform);
+                    self.header_transform_tasks.spawn(
                         async move {
-                            let headers = header_transform.map(headers).await;
-                            let _ = resp.response.send(Ok((peer_id, headers).into()));
+                            tokio::select! {
+                                biased;
+                                () = response.closed() => {}
+                                headers = async { header_transform.map(headers).await } => {
+                                    drop(response.send(Ok((peer_id, headers).into())));
+                                }
+                            }
                         }
                         .in_current_span(),
                     );
                 }
                 (_, res) => {
-                    let _ = resp.response.send(res.map(|headers| (peer_id, headers).into()));
+                    drop(response.send(res.map(|headers| (peer_id, headers).into())));
                 }
             }
         }
@@ -879,6 +902,12 @@ enum BestPeerRequirements {
     SupportsSnap,
 }
 
+fn log_header_transform_task_error(result: Result<(), JoinError>) {
+    if let Err(error) = result {
+        tracing::error!(target: "net::fetch", %error, "Header transform task failed");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -890,8 +919,15 @@ mod tests {
         AccountRangeMessage, BlockAccessListsMessage, ByteCodesMessage, GetAccountRangeMessage,
         StorageRangesMessage,
     };
-    use std::future::poll_fn;
+    use std::{
+        future::{pending, poll_fn},
+        task::Waker,
+        time::Duration,
+    };
     use test_case::test_case;
+    use tokio::{sync::Notify, time::timeout};
+
+    const HEADER_TRANSFORM_TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
     #[derive(Debug)]
     struct OffsetHeaderNumbers;
@@ -1096,7 +1132,11 @@ mod tests {
         ];
         assert_eq!(fetcher.on_block_headers_response(peer_id, Ok(headers)), None);
 
-        let response = rx.await.expect("response sender should remain open").unwrap();
+        let response = timeout(HEADER_TRANSFORM_TEST_TIMEOUT, rx)
+            .await
+            .expect("header transform should finish")
+            .expect("response sender should remain open")
+            .unwrap();
         let (response_peer_id, response_headers) = response.split();
         assert_eq!(response_peer_id, peer_id);
         assert_eq!(
@@ -1111,7 +1151,7 @@ mod tests {
     #[async_trait::async_trait]
     impl HeaderTransform<Header> for UnexpectedHeaderTransform {
         async fn map(&self, _: Vec<Header>) -> Vec<Header> {
-            panic!("failed responses must not invoke the header transform");
+            panic!("header transform should not be polled");
         }
     }
 
@@ -1134,6 +1174,107 @@ mod tests {
             Some(BlockResponseOutcome::BadResponse(peer_id, ReputationChangeKind::Timeout))
         );
         assert_eq!(rx.try_recv().unwrap().unwrap_err(), RequestError::Timeout);
+    }
+
+    #[derive(Debug, Default)]
+    struct PendingHeaderTransform {
+        started: Notify,
+        dropped: Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl HeaderTransform<Header> for PendingHeaderTransform {
+        async fn map(&self, _: Vec<Header>) -> Vec<Header> {
+            let _guard = NotifyOnDrop(&self.dropped);
+            self.started.notify_one();
+            pending().await
+        }
+    }
+
+    struct NotifyOnDrop<'a>(&'a Notify);
+
+    impl Drop for NotifyOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+
+    fn deliver_header_response(
+        fetcher: &mut StateFetcher,
+        peer_id: PeerId,
+        response: oneshot::Sender<PeerRequestResult<Vec<Header>>>,
+    ) {
+        let request = HeadersRequest::falling(1u64.into(), 1);
+        fetcher.inflight_headers_requests.insert(peer_id, Request { request, response });
+        let header = Header { number: 1, ..Default::default() };
+        assert_eq!(fetcher.on_block_headers_response(peer_id, Ok(vec![header])), None);
+    }
+
+    #[tokio::test]
+    async fn test_canceled_header_response_skips_transform_poll() {
+        let (mut fetcher, peer_id) = fetcher_with_peer();
+        fetcher.header_transform = Some(Arc::new(UnexpectedHeaderTransform));
+
+        let (tx, rx) = oneshot::channel();
+        drop(rx);
+        deliver_header_response(&mut fetcher, peer_id, tx);
+        assert!(fetcher.header_transform_tasks.is_empty());
+
+        // Also cancel after spawning but before the transform task gets its first poll.
+        let (tx, rx) = oneshot::channel();
+        deliver_header_response(&mut fetcher, peer_id, tx);
+        drop(rx);
+        timeout(HEADER_TRANSFORM_TEST_TIMEOUT, fetcher.header_transform_tasks.join_next())
+            .await
+            .expect("canceled transform task should finish")
+            .expect("transform task should have been spawned")
+            .expect("canceled response should skip the transform");
+    }
+
+    #[tokio::test]
+    async fn test_repeated_header_response_cancellation_drops_and_reaps_transforms() {
+        let (mut fetcher, peer_id) = fetcher_with_peer();
+        let transform = Arc::new(PendingHeaderTransform::default());
+        fetcher.header_transform = Some(transform.clone());
+
+        for _ in 0..4 {
+            let (tx, rx) = oneshot::channel();
+            deliver_header_response(&mut fetcher, peer_id, tx);
+            assert_eq!(fetcher.header_transform_tasks.len(), 1);
+
+            timeout(HEADER_TRANSFORM_TEST_TIMEOUT, transform.started.notified())
+                .await
+                .expect("header transform should start");
+            drop(rx);
+            // On this single-threaded runtime, the task finishes before the waiter resumes.
+            timeout(HEADER_TRANSFORM_TEST_TIMEOUT, transform.dropped.notified())
+                .await
+                .expect("canceling the response should drop the pending transform");
+        }
+
+        assert!(fetcher.poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        assert!(fetcher.header_transform_tasks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_dropping_fetcher_aborts_pending_header_transform() {
+        let (mut fetcher, peer_id) = fetcher_with_peer();
+        let transform = Arc::new(PendingHeaderTransform::default());
+        fetcher.header_transform = Some(transform.clone());
+
+        let (tx, rx) = oneshot::channel();
+        deliver_header_response(&mut fetcher, peer_id, tx);
+        timeout(HEADER_TRANSFORM_TEST_TIMEOUT, transform.started.notified())
+            .await
+            .expect("header transform should start");
+        drop(fetcher);
+        timeout(HEADER_TRANSFORM_TEST_TIMEOUT, transform.dropped.notified())
+            .await
+            .expect("dropping the fetcher should drop the pending transform");
+        timeout(HEADER_TRANSFORM_TEST_TIMEOUT, rx)
+            .await
+            .expect("response sender should close")
+            .expect_err("fetcher dropped before the transform could respond");
     }
 
     #[tokio::test]
@@ -1197,6 +1338,7 @@ mod tests {
     #[tokio::test]
     async fn test_partial_header_response_triggers_followup() {
         let (mut fetcher, peer_id) = fetcher_with_peer();
+        fetcher.header_transform = Some(Arc::new(OffsetHeaderNumbers));
 
         let (followup_tx, _followup_rx) = oneshot::channel();
         fetcher.queued_requests.push_back(DownloadRequest::GetBlockHeaders {
@@ -1205,7 +1347,7 @@ mod tests {
             priority: Priority::High,
         });
 
-        let (response_tx, mut response_rx) = oneshot::channel();
+        let (response_tx, response_rx) = oneshot::channel();
         fetcher.inflight_headers_requests.insert(
             peer_id,
             Request { request: HeadersRequest::falling(2u64.into(), 2), response: response_tx },
@@ -1226,7 +1368,12 @@ mod tests {
         assert_eq!(request.start_block, 1u64.into());
         assert_eq!(request.limit, 1);
         assert!(!fetcher.peers[&peer_id].last_response_likely_bad);
-        assert!(response_rx.try_recv().is_ok());
+        let response = timeout(HEADER_TRANSFORM_TEST_TIMEOUT, response_rx)
+            .await
+            .expect("header transform should finish")
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.split().1[0].number, 102);
     }
 
     #[test]

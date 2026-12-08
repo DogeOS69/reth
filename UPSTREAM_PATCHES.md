@@ -29,7 +29,11 @@ source lint fixes and Cyclops workflow gating; it adds no core or protocol chang
   remain the adapter's contract; serving responses are unchanged.
 - Adapt construction sites to v2.8.1's additional fetch request types. Spawn the
   transform in the caller's tracing span. No chain-specific transformation is
-  implemented in Reth.
+  implemented in Reth. `StateFetcher` owns the transform tasks, skips closed
+  downloader responses and cancels pending `map` futures when the downloader
+  cancels or the fetcher shuts down. Rollup's `spawn_blocking` Rayon work can
+  keep running after `map` is dropped. Stopping work that has already started
+  requires cooperation from the adapter.
 - Regression tests cover synchronous default delivery, transformed order and
   identity, and error responses bypassing a transform that would panic.
 - Remove after the controlled historical-header compatibility window has ended,

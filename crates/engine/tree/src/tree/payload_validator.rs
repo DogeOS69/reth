@@ -1070,7 +1070,7 @@ where
     /// 3. Executes transactions with metrics collection via state hooks
     /// 4. Merges state transitions and records execution metrics
     #[instrument(level = "debug", target = "engine::tree::payload_validator", skip_all)]
-    #[expect(clippy::type_complexity)]
+    #[expect(clippy::type_complexity, clippy::too_many_arguments)]
     fn execute_block<S, Err, T>(
         &self,
         state_provider: S,
@@ -1097,13 +1097,29 @@ where
         debug!(target: "engine::tree::payload_validator", "Executing block");
 
         let mut db = StateProviderDatabase::new(state_provider);
-        self.evm_config.validate_block_pre_execution(
-            &mut db,
-            &env.evm_env,
-            input.parent_hash(),
-            parent,
-        )?;
+        let evm_config = self.evm_config.clone().with_jit_support();
+        // Capture validation reads together with execution reads when a witness is requested.
+        let mut witness_db = None;
+        let evm = if witness.is_some() {
+            let db = witness_db.insert(CacheDB::new(Db::new(db)));
+            evm_config.validate_block_pre_execution(
+                db,
+                &env.evm_env,
+                input.parent_hash(),
+                parent,
+            )?;
+            self.block_evm(&evm_config, db, env.evm_env)
+        } else {
+            evm_config.validate_block_pre_execution(
+                &mut db,
+                &env.evm_env,
+                input.parent_hash(),
+                parent,
+            )?;
+            self.block_evm(&evm_config, db, env.evm_env)
+        };
 
+        let execution_ctx = self.execution_ctx_for(input).map_err(BlockExecutionError::other)?;
         let transaction_count = input.transaction_count();
         let (receipt_tx, result_rx) = self.spawn_receipt_root_task(transaction_count);
         let executed_tx_index = Arc::clone(handle.executed_tx_index());
@@ -1113,22 +1129,8 @@ where
             .prewarm_results()
             .filter(|_| !input.has_block_access_list() && witness.is_none());
         let execution_start = Instant::now();
-        let evm_config = self.evm_config.clone().with_jit_support();
-        let execution_ctx = self.execution_ctx_for(input).map_err(BlockExecutionError::other)?;
-
-        // Witness capture keeps every parent-state read in a cache that outlives the executor.
-        let mut witness_db = None;
         let (output, senders, built_bal) = debug_span!(target: "engine::tree", "execute_block")
             .in_scope(|| {
-                let evm = if witness.is_some() {
-                    self.block_evm(
-                        &evm_config,
-                        witness_db.insert(CacheDB::new(Db::new(db))),
-                        env.evm_env,
-                    )
-                } else {
-                    self.block_evm(&evm_config, db, env.evm_env)
-                };
                 let mut executor =
                     evm_config.block_executor_factory().create_executor(evm, execution_ctx);
                 if input.has_block_access_list() {
@@ -2402,7 +2404,7 @@ mod tests {
                 crate::tree::tests::MockEngineValidator,
                 TreeConfig::default(),
                 Box::new(NoopInvalidBlockHook::default()),
-                OverlayManager::new(runtime.state_trie_overlay_worker_pool()),
+                OverlayManager::new(reth_chain_state::InMemoryState::new().0),
                 runtime,
             );
             let mut handle = PayloadHandle::<
@@ -2423,6 +2425,7 @@ mod tests {
                     &input,
                     &parent,
                     &mut handle,
+                    None,
                     None,
                 )
             };

@@ -201,7 +201,8 @@ impl<N: NetworkPrimitives> NetworkManager<N> {
 
     /// Adds an additional protocol handler to the `RLPx` sub-protocol list.
     ///
-    /// Fails like [`NetworkProtocols::add_rlpx_sub_protocol`](crate::NetworkProtocols::add_rlpx_sub_protocol).
+    /// Fails like
+    /// [`NetworkProtocols::add_rlpx_sub_protocol`](crate::NetworkProtocols::add_rlpx_sub_protocol).
     pub fn add_rlpx_sub_protocol(
         &mut self,
         protocol: impl IntoRlpxSubProtocol,

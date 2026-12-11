@@ -29,9 +29,9 @@ use reth_payload_builder::PayloadBuilderHandle;
 use reth_payload_primitives::{BuiltPayload, PayloadTypes};
 use reth_primitives_traits::NodePrimitives;
 use reth_provider::{
-    BalProvider, BlockReader, ChangeSetReader, DatabaseProviderFactory, ProviderError, PruneCheckpointReader,
-    StageCheckpointReader, StateProviderFactory, StateReader, StorageChangeSetReader,
-    StorageSettingsCache,
+    BalProvider, BlockReader, ChangeSetReader, DatabaseProviderFactory, ProviderError,
+    PruneCheckpointReader, StageCheckpointReader, StateProviderFactory, StateReader,
+    StorageChangeSetReader, StorageSettingsCache,
 };
 use reth_storage_overlay::OverlayManager;
 use reth_tasks::{spawn_thread, utils::increase_thread_priority};

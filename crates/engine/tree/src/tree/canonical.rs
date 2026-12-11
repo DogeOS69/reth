@@ -1,7 +1,10 @@
 //! Canonical chain updates of the engine API tree handler.
 
 use crate::{
-    tree::{error::ForkchoiceProcessingError, payload_validator::EngineValidator, EngineApiTreeHandler, WaitForCaches},
+    tree::{
+        error::ForkchoiceProcessingError, payload_validator::EngineValidator, EngineApiTreeHandler,
+        WaitForCaches,
+    },
     FastInstant as Instant,
 };
 use alloy_consensus::BlockHeader;
@@ -136,19 +139,11 @@ where
 
     /// Updates the latest block state to the specified canonical ancestor.
     ///
-    /// This method ensures that the latest block tracks the given canonical header by resetting
-    ///
-    /// # Arguments
-    /// * `canonical_header` - The canonical header to set as the new head
-    ///
-    /// # Returns
-    /// * `ProviderResult<()>` - Ok(()) on success, error if state update fails
-    ///
-    /// Caution: This unwinds the canonical chain
+    /// A persistence failure is fatal; preparation read failures leave the head unchanged.
     pub(super) fn update_latest_block_to_canonical_ancestor(
         &mut self,
         canonical_header: &SealedHeader<N::BlockHeader>,
-    ) -> ProviderResult<()> {
+    ) -> Result<(), ForkchoiceProcessingError> {
         debug!(target: "engine::tree", head = ?canonical_header.num_hash(), "Update latest block to canonical ancestor");
         let current_head_number = self.state.tree_state.canonical_block_number();
         let new_head_number = canonical_header.number();
@@ -158,10 +153,7 @@ where
             // A save already in flight may still advance the old disk tip. Finish it before
             // reconstructing the ancestor and deciding which persisted blocks to remove.
             self.wait_for_pending_persistence()?;
-        }
 
-        // Handle the state update based on whether this is an unwind scenario
-        if new_head_number < current_head_number {
             debug!(
                 target: "engine::tree",
                 current_head = current_head_number,
@@ -189,7 +181,7 @@ where
         &mut self,
         current_head_number: u64,
         canonical_header: &SealedHeader<N::BlockHeader>,
-    ) -> ProviderResult<()> {
+    ) -> Result<(), ForkchoiceProcessingError> {
         let new_head_number = canonical_header.number();
         debug!(
             target: "engine::tree",
@@ -263,13 +255,10 @@ where
         let new_head_hash = canonical_header.hash();
         let new_head_number = canonical_header.number();
 
-        // Perform the reorg to properly handle the unwind
+        // Publishing the reorg also updates the canonical head.
         self.canonical_in_memory_state_writer
             .update_chain(NewCanonicalChain::Reorg { new: vec![executed_block], old: old_blocks });
-
-        // CRITICAL: Update the canonical head after the reorg
-        // This ensures get_canonical_head() returns the correct block
-        self.canonical_in_memory_state_writer.set_canonical_head(canonical_header.clone());
+        self.metrics.engine.executed_blocks.set(self.state.tree_state.block_count() as f64);
 
         debug!(
             target: "engine::tree",
@@ -368,7 +357,7 @@ where
     /// pruned for a given block, this operation will return an error. On archive nodes, it
     /// can retrieve any block.
     #[instrument(level = "debug", target = "engine::tree", skip(self))]
-    fn canonical_block_by_hash(&self, hash: B256) -> ProviderResult<ExecutedBlock<N>> {
+    pub(super) fn canonical_block_by_hash(&self, hash: B256) -> ProviderResult<ExecutedBlock<N>> {
         trace!(target: "engine::tree", ?hash, "Fetching executed block by hash");
         // check memory first
         if let Some(block) = self.state.tree_state.executed_block_by_hash(hash) {

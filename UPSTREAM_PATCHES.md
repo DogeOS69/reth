@@ -39,6 +39,9 @@ transaction and gas selection stays in the DogeOS adapter.
   publishing the ancestor or acknowledging FCU. Persistence failure terminates
   the engine even if the requester has canceled.
 
+A custom-node test factory also exposes the new unique in-memory writer so
+DogeOS provider/pool regressions can use the same upstream state ownership model.
+
 The engine changes are adapted to upstream's split `canonical`, `forkchoice`
 and `persist` modules and its single-writer canonical-state API. The existing
 regressions remain part of the patch queue. These patches can be removed when
@@ -84,7 +87,10 @@ Validated with Rust 1.100.0 on macOS:
   346 passed, 548 filtered out.
 - Clippy for those same packages with `--lib --tests -- -D warnings`: passed.
   The upstream workspace's renamed `large_unopt_stack_frames` lint emits a
-  toolchain-compatibility warning on Rust 1.100; no new lint failure is suppressed.
+  toolchain-compatibility warning on Rust 1.100.
+- `cargo check --locked -p reth-evm --no-default-features`: passed.
+- `cargo clippy --locked -p reth-provider --lib --features test-utils
+  -- -D warnings`: passed for the custom-node writer test helper.
 - `zepter run check` and `make lint-toml`: passed.
 - Changed Rust files formatted and checked with `nightly-2026-10-31`.
 

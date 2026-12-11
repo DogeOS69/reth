@@ -90,7 +90,7 @@ where
 
     /// Helper method to save blocks and set the persistence state. This ensures we keep track of
     /// the current persistence action while we're saving blocks.
-    fn persist_blocks(&mut self, input: SaveBlocksInput<N>) {
+    pub(super) fn persist_blocks(&mut self, input: SaveBlocksInput<N>) {
         let highest_num_hash = input.last_block();
         debug!(target: "engine::tree", count=input.persist_rest_blocks().len(), blocks = ?input.persist_rest_blocks().iter().map(|block| block.recovered_block().num_hash()).collect::<Vec<_>>(), "Persisting blocks");
 
@@ -434,7 +434,10 @@ where
     }
 
     /// Detects a disk reorg before changing the canonical head.
-    pub(super) fn find_disk_reorg_for_head(&self, mut canonical: NumHash) -> ProviderResult<Option<u64>> {
+    pub(super) fn find_disk_reorg_for_head(
+        &self,
+        mut canonical: NumHash,
+    ) -> ProviderResult<Option<u64>> {
         let mut persisted = self.persistence_state.last_persisted_block;
 
         let parent_num_hash = |num_hash: NumHash| -> ProviderResult<NumHash> {

@@ -4,7 +4,10 @@ mod client;
 
 pub use client::FetchClient;
 
-use crate::{eth_requests::SOFT_RESPONSE_LIMIT, message::BlockRequest, session::BlockRangeInfo, transform::header::HeaderTransform};
+use crate::{
+    eth_requests::SOFT_RESPONSE_LIMIT, message::BlockRequest, session::BlockRangeInfo,
+    transform::header::HeaderTransform,
+};
 use alloy_primitives::B256;
 use alloy_rlp::Encodable;
 use futures::StreamExt;
@@ -2781,8 +2784,11 @@ mod tests {
     ) {
         reth_concurrency::sync::Runtime::new().run_async(move || async move {
             let manager = PeersManager::new(PeersConfig::default());
-            let mut fetcher =
-                StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            let mut fetcher = StateFetcher::<EthNetworkPrimitives>::new(
+                manager.handle(),
+                Default::default(),
+                None,
+            );
             let fast = B512::random();
             let other = B512::random();
             for (peer_id, timeout) in [(fast, 10), (other, 50)] {
@@ -2812,7 +2818,7 @@ mod tests {
     async fn rotates_header_retries_until_a_peer_can_serve_the_target() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
         let fast = B512::random();
         let slow = B512::random();
         for (peer_id, timeout) in [(fast, 10), (slow, 50)] {

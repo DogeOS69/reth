@@ -3,7 +3,8 @@ use crate::{
     persistence::PersistenceAction,
     tree::{
         error::{
-            BlockAccessListDecodeError, InsertBlockError, InsertBlockErrorKind, InsertPayloadError,
+            AdvancePersistenceError, BlockAccessListDecodeError, InsertBlockError,
+            InsertBlockErrorKind, InsertPayloadError,
         },
         payload_validator::{BasicEngineValidator, TreeCtx, ValidationOutcome},
         persist::PersistTarget,
@@ -42,14 +43,15 @@ use reth_ethereum_consensus::EthBeaconConsensus;
 use reth_ethereum_engine_primitives::{EthEngineTypes, EthPayloadAttributes, EthPayloadTypes};
 use reth_ethereum_primitives::{Block, EthPrimitives};
 use reth_evm_ethereum::MockEvmConfig;
-use reth_network_p2p::full_block::{SealedBlockWithAccessList, StartNumberMismatch};
 use reth_exex_types::FinishedExExHeight;
+use reth_network_p2p::full_block::{SealedBlockWithAccessList, StartNumberMismatch};
 use reth_payload_builder::PayloadServiceCommand;
 use reth_payload_primitives::{NewPayloadError, PayloadTypes};
 use reth_primitives_traits::{Block as _, RecoveredBlock, SealedBlock, SealedHeader};
 use reth_provider::{
     test_utils::{create_test_provider_factory, MockEthProvider},
     BalStoreHandle, BlockExecutionOutput, BlockNumReader, HeaderProvider, InMemoryBalStore, RawBal,
+    SaveBlocksInput,
 };
 use reth_prune::Pruner;
 use reth_stages_api::{ControlFlow, StageCheckpoint, StageId};
@@ -2217,23 +2219,31 @@ async fn canonical_rewind_preparation_failure_preserves_head(missing_disk_header
         let old_head = blocks[3].recovered_block().num_hash();
         let ancestor = blocks[1].recovered_block().clone_sealed_header();
         harness.tree.persistence_state.last_persisted_block = old_head;
-        let canonical = harness.tree.canonical_in_memory_state.clone();
-        canonical.set_safe(blocks[1].recovered_block().clone_sealed_header());
-        canonical.set_finalized(blocks[0].recovered_block().clone_sealed_header());
+        let canonical = harness.tree.canonical_in_memory_state().clone();
+        harness
+            .tree
+            .canonical_in_memory_state_writer
+            .set_safe(blocks[1].recovered_block().clone_sealed_header());
+        harness
+            .tree
+            .canonical_in_memory_state_writer
+            .set_finalized(blocks[0].recovered_block().clone_sealed_header());
         let old_safe = canonical.get_safe_num_hash();
         let old_finalized = canonical.get_finalized_num_hash();
         let old_pending = canonical.pending_block_num_hash();
         let mut notifications = canonical.subscribe_canon_state();
         let safe_notifications = canonical.subscribe_safe_block();
         let finalized_notifications = canonical.subscribe_finalized_block();
-        let states: Vec<_> = blocks
-            .iter()
-            .map(|b| canonical.state_by_hash(b.recovered_block().hash()).unwrap())
-            .collect();
         let missing = if missing_disk_header { &blocks[2] } else { &blocks[1] };
         let missing_hash = missing.recovered_block().hash();
-        harness.tree.state.tree_state.blocks_by_hash.remove(&missing_hash).unwrap();
+        let persisted = missing.recovered_block().num_hash();
+        harness
+            .tree
+            .canonical_in_memory_state_writer
+            .on_blocks_persisted(persisted, persisted, None);
         if missing_disk_header {
+            // Keep the rewind target available while its descendant must be loaded from disk.
+            harness.tree.canonical_in_memory_state_writer.insert_executed(blocks[1].clone());
             harness.provider.headers.lock().remove(&missing_hash).unwrap();
             assert!(harness.tree.canonical_block_by_hash(ancestor.hash()).is_ok());
         } else {
@@ -2248,19 +2258,14 @@ async fn canonical_rewind_preparation_failure_preserves_head(missing_disk_header
             harness.tree.find_canonical_header(ancestor.hash()).unwrap(),
             Some(ancestor.clone())
         );
-        let tree_hashes: B256Set =
-            harness.tree.state.tree_state.blocks_by_hash.keys().copied().collect();
-        let tree_numbers: BTreeMap<_, Vec<_>> = harness
-            .tree
-            .state
-            .tree_state
-            .blocks_by_number
+        let states: Vec<_> = canonical.canonical_chain().collect();
+        let tree_count = harness.tree.state.tree_state.block_count();
+        let tree_chains: Vec<_> = blocks
             .iter()
-            .map(|(number, blocks)| {
-                (*number, blocks.iter().map(|b| b.recovered_block().hash()).collect())
+            .map(|block| {
+                harness.tree.state.tree_state.blocks_by_hash(block.recovered_block().hash())
             })
             .collect();
-        let tree_children = harness.tree.state.tree_state.parent_to_child.clone();
         let (payload_tx, mut payload_rx) = unbounded_channel();
         harness.tree.payload_builder = PayloadBuilderHandle::new(payload_tx);
         let (tx, rx) = oneshot::channel();
@@ -2309,18 +2314,11 @@ async fn canonical_rewind_preparation_failure_preserves_head(missing_disk_header
         assert_eq!(canonical.get_safe_num_hash(), old_safe);
         assert_eq!(canonical.get_finalized_num_hash(), old_finalized);
         assert_eq!(canonical.pending_block_num_hash(), old_pending);
-        assert_eq!(
-            harness.tree.state.tree_state.blocks_by_hash.keys().copied().collect::<B256Set>(),
-            tree_hashes
-        );
-        assert_eq!(harness.tree.state.tree_state.parent_to_child, tree_children);
-        for (number, hashes) in tree_numbers {
+        assert_eq!(harness.tree.state.tree_state.block_count(), tree_count);
+        for (block, chain) in blocks.iter().zip(tree_chains) {
             assert_eq!(
-                harness.tree.state.tree_state.blocks_by_number[&number]
-                    .iter()
-                    .map(|b| b.recovered_block().hash())
-                    .collect::<Vec<_>>(),
-                hashes
+                harness.tree.state.tree_state.blocks_by_hash(block.recovered_block().hash()),
+                chain
             );
         }
         for state in states {
@@ -2342,7 +2340,7 @@ async fn canonical_rewind_preparation_failure_preserves_head(missing_disk_header
         );
 
         // Restore the missing cache/header and retry the same FCU successfully.
-        harness.tree.state.tree_state.blocks_by_hash.insert(missing_hash, missing.clone());
+        harness.tree.canonical_in_memory_state_writer.insert_executed(missing.clone());
         if missing_disk_header {
             harness.provider.add_header(missing_hash, missing.recovered_block().header().clone());
         }
@@ -2397,8 +2395,7 @@ async fn canonical_advance_or_same_height_load_failure_preserves_head() {
         harness = harness.with_blocks(blocks.clone());
         let old_head = blocks[0].recovered_block().clone_sealed_header();
         harness.tree.state.tree_state.set_canonical_head(old_head.num_hash());
-        harness.tree.canonical_in_memory_state =
-            CanonicalInMemoryState::with_head(old_head.clone(), None, None);
+        harness.tree.canonical_in_memory_state_writer.clear_state(old_head.clone());
         let mut target = blocks[usize::from(advance)].recovered_block().clone_sealed_header();
         if !advance {
             // A distinct hash at the same height makes an accidental head update observable.
@@ -2410,15 +2407,18 @@ async fn canonical_advance_or_same_height_load_failure_preserves_head() {
                 Block { header: target.clone().unseal(), ..Default::default() },
             );
         }
-        harness.tree.state.tree_state.blocks_by_hash.remove(&target.hash());
         assert_matches!(
             harness.tree.update_latest_block_to_canonical_ancestor(&target),
             Err(ForkchoiceProcessingError::Provider(ProviderError::StateForNumberNotFound(number)))
                 if number == target.number()
         );
         assert_eq!(harness.tree.state.tree_state.current_canonical_head, old_head.num_hash());
-        assert_eq!(harness.tree.canonical_in_memory_state.get_canonical_head(), old_head);
-        assert!(harness.tree.canonical_in_memory_state.state_by_number(target.number()).is_none());
+        assert_eq!(harness.tree.canonical_in_memory_state().get_canonical_head(), old_head);
+        assert!(harness
+            .tree
+            .canonical_in_memory_state()
+            .state_by_number(target.number())
+            .is_none());
         assert_matches!(harness.action_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
     }
 }
@@ -2437,7 +2437,7 @@ async fn canonical_rewind_waits_for_disk_before_acknowledging_or_building() {
         harness.tree.config = harness.tree.config.clone().with_unwind_canonical_header(true);
         harness.tree.persistence_state.last_persisted_block =
             blocks[3].recovered_block().num_hash();
-        let canonical_state = harness.tree.canonical_in_memory_state.clone();
+        let canonical_state = harness.tree.canonical_in_memory_state().clone();
         let old_head = canonical_state.get_canonical_head().num_hash();
         let ancestor = blocks[1].recovered_block().clone_sealed_header();
         let ancestor_num_hash = ancestor.num_hash();
@@ -2556,7 +2556,7 @@ fn canonical_rewind_in_flight_save_failure_is_fatal_even_if_request_cancelled() 
             )
     );
     assert_eq!(harness.tree.state.tree_state.current_canonical_head, old_head);
-    assert_eq!(harness.tree.canonical_in_memory_state.get_canonical_head().num_hash(), old_head);
+    assert_eq!(harness.tree.canonical_in_memory_state().get_canonical_head().num_hash(), old_head);
     assert_matches!(harness.action_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
     assert_matches!(
         harness.payload_command_rx.try_recv(),
@@ -2580,8 +2580,8 @@ fn canonical_rewind_cleanup_failure_stops_engine_before_retry() {
         let mut harness = TestHarness::new(MAINNET.clone()).with_blocks(blocks.clone());
         harness.tree.engine_kind = EngineApiKind::OpStack;
         harness.tree.config = harness.tree.config.clone().with_unwind_canonical_header(true);
-        let canonical = harness.tree.canonical_in_memory_state.clone();
-        canonical.set_finalized(finalized_header.clone());
+        let canonical = harness.tree.canonical_in_memory_state().clone();
+        harness.tree.canonical_in_memory_state_writer.set_finalized(finalized_header.clone());
         harness.tree.state.forkchoice_state_tracker.set_latest(
             ForkchoiceState {
                 head_block_hash: old_head.hash,
@@ -2596,7 +2596,7 @@ fn canonical_rewind_cleanup_failure_stops_engine_before_retry() {
         let (metrics_tx, _metrics_rx) = unbounded_channel();
         let persistence =
             PersistenceHandle::<EthPrimitives>::spawn_service(disk.clone(), pruner, metrics_tx);
-        let (save_tx, save_rx) = crossbeam_channel::bounded(1);
+        let (save_tx, save_rx) = reth_concurrency::sync::channel::bounded(1);
         persistence
             .save_blocks(
                 SaveBlocksInput::new(blocks, 0, 0, old_head.number, old_head.number),
@@ -2643,7 +2643,7 @@ fn canonical_rewind_cleanup_failure_stops_engine_before_retry() {
 
         // Hold the completion at the tree boundary until disk has committed the removal and
         // the engine's next read of the finalized block number is set to fail.
-        let (removed_tx, removed_rx) = crossbeam_channel::bounded(1);
+        let (removed_tx, removed_rx) = reth_concurrency::sync::channel::bounded(1);
         persistence.remove_blocks_above(number, removed_tx).unwrap();
         let removed = removed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(removed.last_block, ancestor_header.num_hash());

@@ -4,9 +4,8 @@ use crate::{
     backfill::BackfillAction,
     engine::{DownloadRequest, EngineApiEvent},
     tree::{
-        error::ForkchoiceProcessingError,
-        payload_validator::EngineValidator, EngineApiTreeHandler, TreeEvent, TreeOutcome,
-        WaitForCaches,
+        error::ForkchoiceProcessingError, payload_validator::EngineValidator, EngineApiTreeHandler,
+        TreeEvent, TreeOutcome, WaitForCaches,
     },
 };
 use alloy_consensus::BlockHeader;

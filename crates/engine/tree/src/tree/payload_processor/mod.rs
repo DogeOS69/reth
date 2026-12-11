@@ -685,7 +685,7 @@ impl<Tx, Err, R: Send + Sync + 'static, H: evm2::EvmTypes> PayloadHandle<Tx, Err
 
     #[cfg(test)]
     pub(super) fn empty_for_test() -> Self {
-        let (_, transactions) = crossbeam_channel::unbounded();
+        let (_, transactions) = reth_concurrency::sync::channel::unbounded();
         Self {
             prewarm_handle: CacheTaskHandle {
                 saved_cache: None,

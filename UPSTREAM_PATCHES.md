@@ -67,13 +67,13 @@ The Cyclops workflow no longer exists upstream, so its fork opt-in patch is not
 reintroduced. Preserve the new upstream formatter/toolchain choices rather than
 restoring the old fmt-only pin.
 
-## Local integration
+## Downstream integration
 
-The sibling `dogeos-reth` and `dogeos-evm2` Kasei worktrees use this checkout via
-relative Cargo paths while the patch queue is being validated. Their root Cargo
-patches select the same upstream dependency family. This is a local experiment,
-not a published release source. Remote immutable pins must replace these paths
-before distributing a release.
+The `dogeos-reth` and `dogeos-evm2` Kasei branches pin this patch queue by full
+commit SHA from `DogeOS69/reth`. Their root Cargo patches select the same upstream
+dependency family. No sibling checkout is required for consumers. The initial
+validation used sibling Cargo paths; downstream publication validates the pinned
+remote sources as well.
 
 ## Validation
 

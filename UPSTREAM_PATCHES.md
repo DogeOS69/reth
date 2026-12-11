@@ -8,7 +8,7 @@ The local branch is `codex/kasei-hegota`. It has no DogeOS v2.11 fork ancestry.
 The previous patch queue is recorded at
 `DogeOS69/reth@0d49e1a7227e1ec938ed67cbfbe3656061693c54`.
 
-The upstream dependency family is retained:
+The selected upstream baseline uses this dependency family:
 
 | Source | Revision |
 | --- | --- |
@@ -16,6 +16,14 @@ The upstream dependency family is retained:
 | Rimeeeeee/alloy | `d63a3aaa21c33ae488f09e56641bc4303be43110` |
 | Rimeeeeee/eips | `9e16adc80c86fb941b5ac51bbbcda50901e6e31a` |
 | Rimeeeeee/reth-core | `306c376a3aff2a290eb6e2b3ee982fcf398667bb` |
+
+The Kasei follow-up pins evm2 to
+`DogeOS69/evm2@7a32544b8b7c1d559ee9436c951209f512fd7f1d`, based on the interpreter
+revision above. It adds a default-zero frame fee hook so the DogeOS adapter can
+reserve DA fees from the approved payer inside signed `max_fee`. A root patch
+also redirects reth-core's original evm2 source to this same interpreter. Other
+upstream dependency revisions remain unchanged. The hook and 42 frame tests are
+in [evm2 PR #1](https://github.com/DogeOS69/evm2/pull/1).
 
 These upstream sources supply experimental Frames, self-delegation and restricted
 recovery support. Rebasing the infrastructure does not activate those features
@@ -97,3 +105,7 @@ Validated with Rust 1.100.0 on macOS:
 These checks cover the ported hooks, rewind ordering/failures and header-transform
 cancellation. They do not constitute a Kasei fork activation or a live devnet test.
 Sibling node integration is documented in its own Kasei branch.
+
+The later interpreter pin/source-unification change passed `cargo +1.100.0 check
+--locked -p reth-evm`. The 346-test port suite above predates that dependency
+follow-up; adapter and node integration validation is recorded in their PRs.

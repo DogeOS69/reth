@@ -327,14 +327,19 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(error, SignError::UnsupportedFrameProof(_)));
         }
-        for (target, key, msg) in [
-            (address!("00000000000000000000000000000000000081a2"), from.into_word(), B256::ZERO),
-            (SECP256K1_VERIFIER, Address::ZERO.into_word(), B256::ZERO),
-            (SECP256K1_VERIFIER, from.into_word(), B256::repeat_byte(1)),
-        ] {
+        let mut contract_request = request.clone();
+        let contract_target = address!("00000000000000000000000000000000000081a2").into();
+        contract_request.frames.as_mut().unwrap()[0].target = contract_target;
+        let tx: TransactionSigned = signer.sign_transaction(contract_request, &from).await.unwrap();
+        let frame = &tx.frame_transaction().unwrap().frames[0];
+        assert_eq!(frame.target, contract_target);
+        assert_eq!(frame.data, placeholder.data);
+
+        for (key, msg) in
+            [(Address::ZERO.into_word(), B256::ZERO), (from.into_word(), B256::repeat_byte(1))]
+        {
             let mut request = request.clone();
             let frame = &mut request.frames.as_mut().unwrap()[0];
-            frame.target = target.into();
             let mut data = key.to_vec();
             data.extend_from_slice(msg.as_slice());
             frame.data = data.into();

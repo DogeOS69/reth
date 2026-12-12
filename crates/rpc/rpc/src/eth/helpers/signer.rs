@@ -123,7 +123,7 @@ mod tests {
     use alloy_eips::eip8141::{
         Frame, FrameLimits, FrameMode, LEANSPHINCS_VERIFIER, SECP256K1_VERIFIER,
     };
-    use alloy_primitives::{Bytes, TxKind, U256};
+    use alloy_primitives::{address, Bytes, TxKind, U256};
     use alloy_rpc_types_eth::{TransactionInput, TransactionRequest};
     use evm2::{interpreter::GasTracker, precompiles::frame_verifiers};
     use reth_ethereum_primitives::TransactionSigned;

@@ -9,7 +9,7 @@
     reason = "Supported compilers use different stack lint names."
 )]
 #![expect(
-    clippy::large_stack_frames,
+    clippy::large_unopt_stack_frames,
     renamed_and_removed_lints,
     reason = "Clap derives large unoptimized frames; retain compatibility with older compilers."
 )]

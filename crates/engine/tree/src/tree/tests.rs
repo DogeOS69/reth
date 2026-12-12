@@ -12,7 +12,7 @@ use crate::{
         TreeConfig,
     },
 };
-use reth_concurrency::sync::channel::mpsc::{channel, Receiver, Sender};
+use reth_concurrency::sync::channel::mpsc::{channel, Receiver, Sender, TryRecvError};
 use reth_storage_overlay::OverlayManager;
 
 use alloy_eip7928::bal::DecodedBal;
@@ -2428,7 +2428,7 @@ async fn canonical_rewind_preparation_failure_preserves_head(missing_disk_header
         // A failed FCU still reaches this step in the engine loop. An early head change
         // would either start deleting the old branch or fail another header lookup here.
         let advance = harness.tree.advance_persistence();
-        assert_matches!(harness.action_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+        assert_matches!(harness.action_rx.try_recv(), Err(TryRecvError::Empty));
         advance.unwrap();
         assert!(!harness.tree.persistence_state.in_progress());
         assert_eq!(harness.tree.persistence_state.last_persisted_block, old_head);
@@ -2542,7 +2542,7 @@ async fn canonical_advance_or_same_height_load_failure_preserves_head() {
             .canonical_in_memory_state()
             .state_by_number(target.number())
             .is_none());
-        assert_matches!(harness.action_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+        assert_matches!(harness.action_rx.try_recv(), Err(TryRecvError::Empty));
     }
 }
 
@@ -2680,7 +2680,7 @@ fn canonical_rewind_in_flight_save_failure_is_fatal_even_if_request_cancelled() 
     );
     assert_eq!(harness.tree.state.tree_state.current_canonical_head, old_head);
     assert_eq!(harness.tree.canonical_in_memory_state().get_canonical_head().num_hash(), old_head);
-    assert_matches!(harness.action_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+    assert_matches!(harness.action_rx.try_recv(), Err(TryRecvError::Empty));
     assert_matches!(
         harness.payload_command_rx.try_recv(),
         Err(tokio::sync::mpsc::error::TryRecvError::Empty)

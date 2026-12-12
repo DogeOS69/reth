@@ -3681,7 +3681,7 @@ dependencies = [
 [[package]]
 name = "evm2"
 version = "1.0.0"
-source = "git+https://github.com/DogeOS69/evm2?rev=497312acb219a5c48f96d8bad8c0592e145eae11#497312acb219a5c48f96d8bad8c0592e145eae11"
+source = "git+https://github.com/DogeOS69/evm2?rev=20b59f458632c07885a96f95447f078d86895048#20b59f458632c07885a96f95447f078d86895048"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -3725,7 +3725,7 @@ dependencies = [
 [[package]]
 name = "evm2-inspectors"
 version = "1.0.0"
-source = "git+https://github.com/DogeOS69/evm2?rev=497312acb219a5c48f96d8bad8c0592e145eae11#497312acb219a5c48f96d8bad8c0592e145eae11"
+source = "git+https://github.com/DogeOS69/evm2?rev=20b59f458632c07885a96f95447f078d86895048#20b59f458632c07885a96f95447f078d86895048"
 dependencies = [
  "alloy-consensus",
  "alloy-eip2930",
@@ -3749,7 +3749,7 @@ dependencies = [
 [[package]]
 name = "evm2-jit"
 version = "1.0.0"
-source = "git+https://github.com/DogeOS69/evm2?rev=497312acb219a5c48f96d8bad8c0592e145eae11#497312acb219a5c48f96d8bad8c0592e145eae11"
+source = "git+https://github.com/DogeOS69/evm2?rev=20b59f458632c07885a96f95447f078d86895048#20b59f458632c07885a96f95447f078d86895048"
 dependencies = [
  "evm2",
  "evm2-jit-backend",
@@ -3764,7 +3764,7 @@ dependencies = [
 [[package]]
 name = "evm2-jit-backend"
 version = "1.0.0"
-source = "git+https://github.com/DogeOS69/evm2?rev=497312acb219a5c48f96d8bad8c0592e145eae11#497312acb219a5c48f96d8bad8c0592e145eae11"
+source = "git+https://github.com/DogeOS69/evm2?rev=20b59f458632c07885a96f95447f078d86895048#20b59f458632c07885a96f95447f078d86895048"
 dependencies = [
  "eyre",
  "ruint",
@@ -3773,12 +3773,12 @@ dependencies = [
 [[package]]
 name = "evm2-jit-build"
 version = "1.0.0"
-source = "git+https://github.com/DogeOS69/evm2?rev=497312acb219a5c48f96d8bad8c0592e145eae11#497312acb219a5c48f96d8bad8c0592e145eae11"
+source = "git+https://github.com/DogeOS69/evm2?rev=20b59f458632c07885a96f95447f078d86895048#20b59f458632c07885a96f95447f078d86895048"
 
 [[package]]
 name = "evm2-jit-builtins"
 version = "1.0.0"
-source = "git+https://github.com/DogeOS69/evm2?rev=497312acb219a5c48f96d8bad8c0592e145eae11#497312acb219a5c48f96d8bad8c0592e145eae11"
+source = "git+https://github.com/DogeOS69/evm2?rev=20b59f458632c07885a96f95447f078d86895048#20b59f458632c07885a96f95447f078d86895048"
 dependencies = [
  "alloy-primitives",
  "evm2",
@@ -3791,7 +3791,7 @@ dependencies = [
 [[package]]
 name = "evm2-jit-codegen"
 version = "1.0.0"
-source = "git+https://github.com/DogeOS69/evm2?rev=497312acb219a5c48f96d8bad8c0592e145eae11#497312acb219a5c48f96d8bad8c0592e145eae11"
+source = "git+https://github.com/DogeOS69/evm2?rev=20b59f458632c07885a96f95447f078d86895048#20b59f458632c07885a96f95447f078d86895048"
 dependencies = [
  "alloy-primitives",
  "bitflags 2.13.2",
@@ -3814,7 +3814,7 @@ dependencies = [
 [[package]]
 name = "evm2-jit-context"
 version = "1.0.0"
-source = "git+https://github.com/DogeOS69/evm2?rev=497312acb219a5c48f96d8bad8c0592e145eae11#497312acb219a5c48f96d8bad8c0592e145eae11"
+source = "git+https://github.com/DogeOS69/evm2?rev=20b59f458632c07885a96f95447f078d86895048#20b59f458632c07885a96f95447f078d86895048"
 dependencies = [
  "alloy-primitives",
  "evm2",
@@ -3824,7 +3824,7 @@ dependencies = [
 [[package]]
 name = "evm2-jit-llvm"
 version = "1.0.0"
-source = "git+https://github.com/DogeOS69/evm2?rev=497312acb219a5c48f96d8bad8c0592e145eae11#497312acb219a5c48f96d8bad8c0592e145eae11"
+source = "git+https://github.com/DogeOS69/evm2?rev=20b59f458632c07885a96f95447f078d86895048#20b59f458632c07885a96f95447f078d86895048"
 dependencies = [
  "alloy-primitives",
  "cc",
@@ -3837,7 +3837,7 @@ dependencies = [
 [[package]]
 name = "evm2-jit-runtime"
 version = "1.0.0"
-source = "git+https://github.com/DogeOS69/evm2?rev=497312acb219a5c48f96d8bad8c0592e145eae11#497312acb219a5c48f96d8bad8c0592e145eae11"
+source = "git+https://github.com/DogeOS69/evm2?rev=20b59f458632c07885a96f95447f078d86895048#20b59f458632c07885a96f95447f078d86895048"
 dependencies = [
  "alloy-primitives",
  "crossbeam-channel",
@@ -3864,7 +3864,7 @@ dependencies = [
 [[package]]
 name = "evm2-macros"
 version = "1.0.0"
-source = "git+https://github.com/DogeOS69/evm2?rev=497312acb219a5c48f96d8bad8c0592e145eae11#497312acb219a5c48f96d8bad8c0592e145eae11"
+source = "git+https://github.com/DogeOS69/evm2?rev=20b59f458632c07885a96f95447f078d86895048#20b59f458632c07885a96f95447f078d86895048"
 dependencies = [
  "proc-macro2",
  "quote",

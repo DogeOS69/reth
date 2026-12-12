@@ -449,9 +449,9 @@ reth-trie-sparse = { path = "crates/trie/sparse", default-features = false }
 reth-zstd-compressors = { version = "0.9.0", default-features = false }
 
 # evm2
-evm2 = { git = "https://github.com/DogeOS69/evm2", rev = "20b59f458632c07885a96f95447f078d86895048", default-features = false }
-evm2-inspectors = { git = "https://github.com/DogeOS69/evm2", rev = "20b59f458632c07885a96f95447f078d86895048", default-features = false }
-evm2-jit = { git = "https://github.com/DogeOS69/evm2", rev = "20b59f458632c07885a96f95447f078d86895048", default-features = false }
+evm2 = { git = "https://github.com/DogeOS69/evm2", rev = "954b184d19f69d85b7be0b69d92aa3390dd0999c", default-features = false }
+evm2-inspectors = { git = "https://github.com/DogeOS69/evm2", rev = "954b184d19f69d85b7be0b69d92aa3390dd0999c", default-features = false }
+evm2-jit = { git = "https://github.com/DogeOS69/evm2", rev = "954b184d19f69d85b7be0b69d92aa3390dd0999c", default-features = false }
 
 # eth
 alloy-dyn-abi = "1.6.1"
@@ -728,5 +728,5 @@ alloy-transport-ws = { git = "https://github.com/Rimeeeeee/alloy", rev = "d5c05b
 alloy-tx-macros = { git = "https://github.com/Rimeeeeee/alloy", rev = "d5c05b5ad6db86a38604eff0a8d9728b2ef75411" }
 
 [patch."https://github.com/Rimeeeeee/evm2"]
-evm2 = { git = "https://github.com/DogeOS69/evm2", rev = "20b59f458632c07885a96f95447f078d86895048" }
-evm2-macros = { git = "https://github.com/DogeOS69/evm2", rev = "20b59f458632c07885a96f95447f078d86895048" }
+evm2 = { git = "https://github.com/DogeOS69/evm2", rev = "954b184d19f69d85b7be0b69d92aa3390dd0999c" }
+evm2-macros = { git = "https://github.com/DogeOS69/evm2", rev = "954b184d19f69d85b7be0b69d92aa3390dd0999c" }

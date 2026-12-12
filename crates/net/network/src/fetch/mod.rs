@@ -4,7 +4,10 @@ mod client;
 
 pub use client::FetchClient;
 
-use crate::{eth_requests::SOFT_RESPONSE_LIMIT, message::BlockRequest, session::BlockRangeInfo};
+use crate::{
+    eth_requests::SOFT_RESPONSE_LIMIT, message::BlockRequest, session::BlockRangeInfo,
+    transform::header::HeaderTransform,
+};
 use alloy_primitives::B256;
 use alloy_rlp::Encodable;
 use futures::StreamExt;
@@ -33,11 +36,12 @@ use std::{
     },
     task::{Context, Poll},
 };
-use tokio::sync::{
-    mpsc::{self, UnboundedSender},
-    oneshot,
+use tokio::{
+    sync::{mpsc, mpsc::UnboundedSender, oneshot},
+    task::{JoinError, JoinSet},
 };
 use tokio_stream::wrappers::UnboundedReceiverStream;
+use tracing::Instrument;
 
 type InflightHeadersRequest<H> = Request<HeadersRequest, PeerRequestResult<Vec<H>>>;
 type InflightBodiesRequest<B> = Request<(), PeerRequestResult<Vec<B>>>;
@@ -80,12 +84,21 @@ pub struct StateFetcher<N: NetworkPrimitives = EthNetworkPrimitives> {
     download_requests_rx: UnboundedReceiverStream<DownloadRequest<N>>,
     /// Sender for download requests, used to detach a [`FetchClient`]
     download_requests_tx: UnboundedSender<DownloadRequest<N>>,
+    /// Optional transform applied to headers received from peers.
+    header_transform: Option<Arc<dyn HeaderTransform<N::BlockHeader>>>,
+    /// Header response transforms running independently of peer scheduling. Dropping the set
+    /// aborts any remaining transforms.
+    header_transform_tasks: JoinSet<()>,
 }
 
 // === impl StateSyncer ===
 
 impl<N: NetworkPrimitives> StateFetcher<N> {
-    pub(crate) fn new(peers_handle: PeersHandle, num_active_peers: Arc<AtomicUsize>) -> Self {
+    pub(crate) fn new(
+        peers_handle: PeersHandle,
+        num_active_peers: Arc<AtomicUsize>,
+        header_transform: Option<Arc<dyn HeaderTransform<N::BlockHeader>>>,
+    ) -> Self {
         let (download_requests_tx, download_requests_rx) = mpsc::unbounded_channel();
         Self {
             inflight_headers_requests: Default::default(),
@@ -99,6 +112,8 @@ impl<N: NetworkPrimitives> StateFetcher<N> {
             queued_requests: Default::default(),
             download_requests_rx: UnboundedReceiverStream::new(download_requests_rx),
             download_requests_tx,
+            header_transform,
+            header_transform_tasks: JoinSet::new(),
         }
     }
 
@@ -249,6 +264,10 @@ impl<N: NetworkPrimitives> StateFetcher<N> {
 
     /// Advance the state the syncer
     pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<FetchAction> {
+        while let Poll::Ready(Some(result)) = self.header_transform_tasks.poll_join_next(cx) {
+            log_header_transform_task_error(result);
+        }
+
         // drain buffered actions first
         loop {
             let no_peers_available = match self.poll_action() {
@@ -394,6 +413,10 @@ impl<N: NetworkPrimitives> StateFetcher<N> {
         peer_id: PeerId,
         res: RequestResult<Vec<N::BlockHeader>>,
     ) -> Option<BlockResponseOutcome> {
+        while let Some(result) = self.header_transform_tasks.try_join_next() {
+            log_header_transform_task_error(result);
+        }
+
         let is_error = res.is_err();
         let maybe_reputation_change = res.reputation_change_err();
 
@@ -402,9 +425,29 @@ impl<N: NetworkPrimitives> StateFetcher<N> {
         let is_likely_bad_response =
             resp.as_ref().is_some_and(|r| res.is_likely_bad_headers_response(&r.request));
 
-        if let Some(resp) = resp {
-            // delegate the response
-            let _ = resp.response.send(res.map(|h| (peer_id, h).into()));
+        if let Some(Request { mut response, .. }) = resp &&
+            !response.is_closed()
+        {
+            match (&self.header_transform, res) {
+                (Some(header_transform), Ok(headers)) => {
+                    let header_transform = Arc::clone(header_transform);
+                    self.header_transform_tasks.spawn(
+                        async move {
+                            tokio::select! {
+                                biased;
+                                () = response.closed() => {}
+                                headers = async { header_transform.map(headers).await } => {
+                                    drop(response.send(Ok((peer_id, headers).into())));
+                                }
+                            }
+                        }
+                        .in_current_span(),
+                    );
+                }
+                (_, res) => {
+                    drop(response.send(res.map(|headers| (peer_id, headers).into())));
+                }
+            }
         }
 
         if let Some(peer) = self.peers.get_mut(&peer_id) {
@@ -915,6 +958,12 @@ enum BestPeerRequirements {
     SupportsSnap,
 }
 
+fn log_header_transform_task_error(result: Result<(), JoinError>) {
+    if let Err(error) = result {
+        tracing::error!(target: "net::fetch", %error, "Header transform task failed");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -930,17 +979,33 @@ mod tests {
         StorageRangesMessage,
     };
     use std::{
-        future::poll_fn,
-        task::{Context, Poll},
+        future::{pending, poll_fn},
+        task::{Context, Poll, Waker},
         time::Duration,
     };
     use test_case::test_case;
+    use tokio::{sync::Notify, time::timeout};
+
+    const HEADER_TRANSFORM_TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    #[derive(Debug)]
+    struct OffsetHeaderNumbers;
+
+    #[async_trait::async_trait]
+    impl HeaderTransform<Header> for OffsetHeaderNumbers {
+        async fn map(&self, mut headers: Vec<Header>) -> Vec<Header> {
+            for header in &mut headers {
+                header.number += 100;
+            }
+            headers
+        }
+    }
 
     #[reth_concurrency::test(flavor = "multi_thread")]
     async fn test_poll_fetcher() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
 
         poll_fn(move |cx| {
             assert!(fetcher.poll(cx).is_pending());
@@ -962,7 +1027,7 @@ mod tests {
     async fn test_peer_rotation() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
         // Add a few random peers
         let peer1 = B512::random();
         let peer2 = B512::random();
@@ -1003,7 +1068,7 @@ mod tests {
     async fn test_peer_prioritization() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
         // Add a few random peers
         let peer1 = B512::random();
         let peer2 = B512::random();
@@ -1054,7 +1119,7 @@ mod tests {
     async fn test_on_block_headers_response() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
         let peer_id = B512::random();
 
         assert_eq!(fetcher.on_block_headers_response(peer_id, Ok(vec![Header::default()])), None);
@@ -1082,10 +1147,200 @@ mod tests {
     }
 
     #[reth_concurrency::test]
+    async fn test_downloaded_headers_without_transform_are_delivered_synchronously() {
+        let manager = PeersManager::new(PeersConfig::default());
+        let mut fetcher =
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
+        let peer_id = B512::random();
+        let (tx, mut rx) = oneshot::channel();
+        fetcher.inflight_headers_requests.insert(
+            peer_id,
+            Request { request: HeadersRequest::falling(2u64.into(), 2), response: tx },
+        );
+
+        let headers = vec![
+            Header { number: 2, ..Default::default() },
+            Header { number: 1, ..Default::default() },
+        ];
+        assert_eq!(fetcher.on_block_headers_response(peer_id, Ok(headers.clone())), None);
+
+        let response = rx.try_recv().expect("response should be sent synchronously").unwrap();
+        let (response_peer_id, response_headers) = response.split();
+        assert_eq!(response_peer_id, peer_id);
+        assert_eq!(response_headers, headers);
+    }
+
+    #[reth_concurrency::test]
+    async fn test_downloaded_headers_are_transformed_in_order() {
+        let manager = PeersManager::new(PeersConfig::default());
+        let mut fetcher = StateFetcher::<EthNetworkPrimitives>::new(
+            manager.handle(),
+            Default::default(),
+            Some(Arc::new(OffsetHeaderNumbers)),
+        );
+        let peer_id = B512::random();
+        let (tx, rx) = oneshot::channel();
+        fetcher.inflight_headers_requests.insert(
+            peer_id,
+            Request { request: HeadersRequest::falling(2u64.into(), 2), response: tx },
+        );
+
+        let headers = vec![
+            Header { number: 2, ..Default::default() },
+            Header { number: 1, ..Default::default() },
+        ];
+        assert_eq!(fetcher.on_block_headers_response(peer_id, Ok(headers)), None);
+
+        let response = timeout(HEADER_TRANSFORM_TEST_TIMEOUT, rx)
+            .await
+            .expect("header transform should finish")
+            .expect("response sender should remain open")
+            .unwrap();
+        let (response_peer_id, response_headers) = response.split();
+        assert_eq!(response_peer_id, peer_id);
+        assert_eq!(
+            response_headers.iter().map(|header| header.number).collect::<Vec<_>>(),
+            vec![102, 101]
+        );
+    }
+
+    #[derive(Debug)]
+    struct UnexpectedHeaderTransform;
+
+    #[async_trait::async_trait]
+    impl HeaderTransform<Header> for UnexpectedHeaderTransform {
+        async fn map(&self, _: Vec<Header>) -> Vec<Header> {
+            panic!("header transform should not be polled");
+        }
+    }
+
+    #[reth_concurrency::test]
+    async fn test_downloaded_header_error_bypasses_transform() {
+        let manager = PeersManager::new(PeersConfig::default());
+        let mut fetcher = StateFetcher::<EthNetworkPrimitives>::new(
+            manager.handle(),
+            Default::default(),
+            Some(Arc::new(UnexpectedHeaderTransform)),
+        );
+        let peer_id = B512::random();
+        let (tx, mut rx) = oneshot::channel();
+        fetcher.inflight_headers_requests.insert(
+            peer_id,
+            Request { request: HeadersRequest::falling(2u64.into(), 2), response: tx },
+        );
+        assert_eq!(
+            fetcher.on_block_headers_response(peer_id, Err(RequestError::Timeout)),
+            Some(BlockResponseOutcome::BadResponse(peer_id, ReputationChangeKind::Timeout))
+        );
+        assert_eq!(rx.try_recv().unwrap().unwrap_err(), RequestError::Timeout);
+    }
+
+    #[derive(Debug, Default)]
+    struct PendingHeaderTransform {
+        started: Notify,
+        dropped: Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl HeaderTransform<Header> for PendingHeaderTransform {
+        async fn map(&self, _: Vec<Header>) -> Vec<Header> {
+            let _guard = NotifyOnDrop(&self.dropped);
+            self.started.notify_one();
+            pending().await
+        }
+    }
+
+    struct NotifyOnDrop<'a>(&'a Notify);
+
+    impl Drop for NotifyOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+
+    fn deliver_header_response(
+        fetcher: &mut StateFetcher,
+        peer_id: PeerId,
+        response: oneshot::Sender<PeerRequestResult<Vec<Header>>>,
+    ) {
+        let request = HeadersRequest::falling(1u64.into(), 1);
+        fetcher.inflight_headers_requests.insert(peer_id, Request { request, response });
+        let header = Header { number: 1, ..Default::default() };
+        assert_eq!(fetcher.on_block_headers_response(peer_id, Ok(vec![header])), None);
+    }
+
+    #[reth_concurrency::test]
+    async fn test_canceled_header_response_skips_transform_poll() {
+        let (mut fetcher, peer_id) = fetcher_with_peer();
+        fetcher.header_transform = Some(Arc::new(UnexpectedHeaderTransform));
+
+        let (tx, rx) = oneshot::channel();
+        drop(rx);
+        deliver_header_response(&mut fetcher, peer_id, tx);
+        assert!(fetcher.header_transform_tasks.is_empty());
+
+        // Also cancel after spawning but before the transform task gets its first poll.
+        let (tx, rx) = oneshot::channel();
+        deliver_header_response(&mut fetcher, peer_id, tx);
+        drop(rx);
+        timeout(HEADER_TRANSFORM_TEST_TIMEOUT, fetcher.header_transform_tasks.join_next())
+            .await
+            .expect("canceled transform task should finish")
+            .expect("transform task should have been spawned")
+            .expect("canceled response should skip the transform");
+    }
+
+    #[reth_concurrency::test]
+    async fn test_repeated_header_response_cancellation_drops_and_reaps_transforms() {
+        let (mut fetcher, peer_id) = fetcher_with_peer();
+        let transform = Arc::new(PendingHeaderTransform::default());
+        fetcher.header_transform = Some(transform.clone());
+
+        for _ in 0..4 {
+            let (tx, rx) = oneshot::channel();
+            deliver_header_response(&mut fetcher, peer_id, tx);
+            assert_eq!(fetcher.header_transform_tasks.len(), 1);
+
+            timeout(HEADER_TRANSFORM_TEST_TIMEOUT, transform.started.notified())
+                .await
+                .expect("header transform should start");
+            drop(rx);
+            // On this single-threaded runtime, the task finishes before the waiter resumes.
+            timeout(HEADER_TRANSFORM_TEST_TIMEOUT, transform.dropped.notified())
+                .await
+                .expect("canceling the response should drop the pending transform");
+        }
+
+        assert!(fetcher.poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        assert!(fetcher.header_transform_tasks.is_empty());
+    }
+
+    #[reth_concurrency::test]
+    async fn test_dropping_fetcher_aborts_pending_header_transform() {
+        let (mut fetcher, peer_id) = fetcher_with_peer();
+        let transform = Arc::new(PendingHeaderTransform::default());
+        fetcher.header_transform = Some(transform.clone());
+
+        let (tx, rx) = oneshot::channel();
+        deliver_header_response(&mut fetcher, peer_id, tx);
+        timeout(HEADER_TRANSFORM_TEST_TIMEOUT, transform.started.notified())
+            .await
+            .expect("header transform should start");
+        drop(fetcher);
+        timeout(HEADER_TRANSFORM_TEST_TIMEOUT, transform.dropped.notified())
+            .await
+            .expect("dropping the fetcher should drop the pending transform");
+        timeout(HEADER_TRANSFORM_TEST_TIMEOUT, rx)
+            .await
+            .expect("response sender should close")
+            .expect_err("fetcher dropped before the transform could respond");
+    }
+
+    #[reth_concurrency::test]
     async fn test_header_response_outcome() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
         let peer_id = B512::random();
 
         let request_pair = || {
@@ -1142,6 +1397,7 @@ mod tests {
     #[reth_concurrency::test]
     async fn test_partial_header_response_triggers_followup() {
         let (mut fetcher, peer_id) = fetcher_with_peer();
+        fetcher.header_transform = Some(Arc::new(OffsetHeaderNumbers));
 
         let (followup_tx, _followup_rx) = oneshot::channel();
         fetcher.queued_requests.push_back(DownloadRequest::GetBlockHeaders {
@@ -1150,7 +1406,7 @@ mod tests {
             priority: Priority::High,
         });
 
-        let (response_tx, mut response_rx) = oneshot::channel();
+        let (response_tx, response_rx) = oneshot::channel();
         fetcher.inflight_headers_requests.insert(
             peer_id,
             Request { request: HeadersRequest::falling(2u64.into(), 2), response: response_tx },
@@ -1171,7 +1427,12 @@ mod tests {
         assert_eq!(request.start_block, 1u64.into());
         assert_eq!(request.limit, 1);
         assert!(fetcher.peers[&peer_id].last_bad_response.is_none());
-        assert!(response_rx.try_recv().is_ok());
+        let response = timeout(HEADER_TRANSFORM_TEST_TIMEOUT, response_rx)
+            .await
+            .expect("header transform should finish")
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.split().1[0].number, 102);
     }
 
     #[test]
@@ -1563,7 +1824,7 @@ mod tests {
     fn fetcher_with_peer() -> (StateFetcher<EthNetworkPrimitives>, PeerId) {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
         let peer_id = B512::random();
 
         fetcher.new_active_peer(NewPeerInfo {
@@ -1831,7 +2092,7 @@ mod tests {
     async fn test_next_best_peer_eth71_no_support() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
 
         let peer = B512::random();
 
@@ -1859,7 +2120,7 @@ mod tests {
     async fn test_next_best_peer_eth71_supported() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
 
         let peer = B512::random();
 
@@ -1886,7 +2147,7 @@ mod tests {
     async fn test_next_best_peer_eth71_filters_correctly() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
 
         let peer_no_71 = B512::random();
         let peer_with_71 = B512::random();
@@ -1929,7 +2190,7 @@ mod tests {
     async fn test_wakes_when_eth71_peer_connects() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
 
         // Queue Eth71-required request
         let (tx, _rx) = oneshot::channel();
@@ -1987,7 +2248,7 @@ mod tests {
     async fn test_optional_bal_request_rejected_without_eth71_peer() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
 
         let peer_old = B512::random();
         let caps_old = Arc::new(Capabilities::new(vec![]));
@@ -2024,7 +2285,7 @@ mod tests {
     async fn test_optional_bal_request_waits_for_busy_eth71_peer() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
 
         let peer_71 = B512::random();
         let caps_71 = Arc::new(Capabilities::from(vec![Capability::new("eth".into(), 71)]));
@@ -2061,7 +2322,7 @@ mod tests {
     async fn test_queued_optional_bal_request_rejected_after_eth71_disconnect() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
 
         let peer_old = B512::random();
         let caps_old = Arc::new(Capabilities::new(vec![]));
@@ -2116,7 +2377,7 @@ mod tests {
     async fn test_next_best_peer_snap_no_support() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
 
         let peer = B512::random();
         fetcher.new_active_peer(NewPeerInfo {
@@ -2136,7 +2397,7 @@ mod tests {
     async fn test_next_best_peer_snap_filters_correctly() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
 
         let peer_no_snap = B512::random();
         let peer_with_snap = B512::random();
@@ -2171,7 +2432,7 @@ mod tests {
     async fn test_snap_request_rejected_without_snap_peer() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
 
         // Only an eth-only peer is connected.
         fetcher.new_active_peer(NewPeerInfo {
@@ -2225,7 +2486,7 @@ mod tests {
     async fn test_snap_response_triggers_followup(resp: SnapResponse) {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
 
         let peer_id = B512::random();
         fetcher.new_active_peer(NewPeerInfo {
@@ -2273,7 +2534,7 @@ mod tests {
     async fn test_queued_snap_request_rejected_after_last_peer_disconnects() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
 
         // The only connected peer supports snap but is busy, so the request gets queued.
         let peer = B512::random();
@@ -2351,8 +2612,11 @@ mod tests {
         ];
         for response in responses {
             let manager = PeersManager::new(PeersConfig::default());
-            let mut fetcher =
-                StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            let mut fetcher = StateFetcher::<EthNetworkPrimitives>::new(
+                manager.handle(),
+                Default::default(),
+                None,
+            );
             let fast = B512::random();
             let other = B512::random();
             for (peer_id, timeout) in [(fast, 10), (other, 50)] {
@@ -2520,8 +2784,11 @@ mod tests {
     ) {
         reth_concurrency::sync::Runtime::new().run_async(move || async move {
             let manager = PeersManager::new(PeersConfig::default());
-            let mut fetcher =
-                StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            let mut fetcher = StateFetcher::<EthNetworkPrimitives>::new(
+                manager.handle(),
+                Default::default(),
+                None,
+            );
             let fast = B512::random();
             let other = B512::random();
             for (peer_id, timeout) in [(fast, 10), (other, 50)] {
@@ -2551,7 +2818,7 @@ mod tests {
     async fn rotates_header_retries_until_a_peer_can_serve_the_target() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
         let fast = B512::random();
         let slow = B512::random();
         for (peer_id, timeout) in [(fast, 10), (slow, 50)] {

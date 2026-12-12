@@ -4,7 +4,15 @@
 // 540 KB of stack in unoptimized builds. It runs once at startup on the main thread, and
 // splitting the struct would change field paths used by downstream nodes. Item-level lint
 // attributes on the struct do not reach the generated impl.
-#![allow(clippy::large_unopt_stack_frames)]
+#![allow(
+    unfulfilled_lint_expectations,
+    reason = "Supported compilers use different stack lint names."
+)]
+#![expect(
+    clippy::large_stack_frames,
+    renamed_and_removed_lints,
+    reason = "Clap derives large unoptimized frames; retain compatibility with older compilers."
+)]
 
 use crate::args::{
     types::{MaxU32, ZeroAsNoneU64},

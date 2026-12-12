@@ -201,7 +201,8 @@ impl<N: NetworkPrimitives> NetworkManager<N> {
 
     /// Adds an additional protocol handler to the `RLPx` sub-protocol list.
     ///
-    /// Fails like [`NetworkProtocols::add_rlpx_sub_protocol`](crate::NetworkProtocols::add_rlpx_sub_protocol).
+    /// Fails like
+    /// [`NetworkProtocols::add_rlpx_sub_protocol`](crate::NetworkProtocols::add_rlpx_sub_protocol).
     pub fn add_rlpx_sub_protocol(
         &mut self,
         protocol: impl IntoRlpxSubProtocol,
@@ -276,6 +277,7 @@ impl<N: NetworkPrimitives> NetworkManager<N> {
             eth_max_message_size,
             p2p_max_payload_size,
             required_block_hashes,
+            header_transform,
         } = config;
 
         // Sessions always compress with snappy, which needs `p2p` version 5 (EIP-706), so a lower
@@ -361,6 +363,7 @@ impl<N: NetworkPrimitives> NetworkManager<N> {
             discovery,
             peers_manager,
             Arc::clone(&num_active_peers),
+            header_transform,
         );
 
         let swarm = Swarm::new(incoming, sessions, state);

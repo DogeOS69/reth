@@ -1041,6 +1041,18 @@ pub trait Executor<DB: Database>: Sized {
         block: &RecoveredBlock<<Self::Primitives as NodePrimitives>::Block>,
     ) -> Result<BlockExecutionResult<<Self::Primitives as NodePrimitives>::Receipt>, Self::Error>;
 
+    /// Runs state-dependent import checks against the executor's current pre-state.
+    ///
+    /// Importers call this before [`Self::execute_one`], in addition to consensus checks.
+    /// Executors with state-dependent rules must override the default no-op.
+    fn validate_block_pre_execution(
+        &mut self,
+        _block: &RecoveredBlock<<Self::Primitives as NodePrimitives>::Block>,
+        _parent: &SealedHeader<HeaderTy<Self::Primitives>>,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     /// Executes a single block and emits transaction state updates to the provided hook.
     fn execute_one_with_state_hook<F>(
         &mut self,
@@ -1242,6 +1254,20 @@ where
 {
     type Primitives = Evm::Primitives;
     type Error = BlockExecutionError;
+
+    fn validate_block_pre_execution(
+        &mut self,
+        block: &RecoveredBlock<<Self::Primitives as NodePrimitives>::Block>,
+        parent: &SealedHeader<HeaderTy<Self::Primitives>>,
+    ) -> Result<(), Self::Error> {
+        let env = self.evm_config.evm_env(block.header()).map_err(BlockExecutionError::other)?;
+        self.evm_config.validate_block_pre_execution(
+            &mut self.batch_database,
+            &env,
+            block.parent_hash(),
+            parent,
+        )
+    }
 
     fn execute_one(
         &mut self,

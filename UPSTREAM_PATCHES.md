@@ -3,19 +3,23 @@
 ## Baseline
 
 This experiment starts directly at `paradigmxyz/reth` branch `hegota-devnet-0`,
-commit `5f26a52e15d2dd52d823fc44ad76138868de2cd0` (Reth 2.12.1).
+commit `1ec3e47de77ca6f6fb9d288785d0d2d913d4cb43` (Reth 2.12.1).
 The local branch is `codex/kasei-hegota`. It has no DogeOS v2.11 fork ancestry.
 The previous patch queue is recorded at
 `DogeOS69/reth@0d49e1a7227e1ec938ed67cbfbe3656061693c54`.
 
-The upstream dependency family is retained:
+The selected upstream baseline uses this dependency family.
 
 | Source | Revision |
 | --- | --- |
-| Rimeeeeee/evm2 | `9678cbdf55c18aad0b7bee902043e511ba789cd6` |
-| Rimeeeeee/alloy | `d63a3aaa21c33ae488f09e56641bc4303be43110` |
-| Rimeeeeee/eips | `9e16adc80c86fb941b5ac51bbbcda50901e6e31a` |
-| Rimeeeeee/reth-core | `306c376a3aff2a290eb6e2b3ee982fcf398667bb` |
+| Rimeeeeee/evm2 | `5bc1b1afb1faaccb49e57b32c960fb6999f58beb` |
+| Rimeeeeee/alloy | `8455c32b48eded1cf64d255daaa547fc19d22291` |
+| Rimeeeeee/eips | `572c1c070b8d00b07be77802e4a6f9235aa04879` |
+| Rimeeeeee/reth-core | `49b9ff3bceda381aa61438667638a44cf46baf2f` |
+
+The interpreter includes the proof scan fix from Rimeeeeee/evm2#12.
+The workspace patch redirects reth-core's evm2 pin and the direct
+interpreter dependencies to the same commit on the DogeOS mirror.
 
 These upstream sources supply experimental Frames, self-delegation and restricted
 recovery support. Rebasing the infrastructure does not activate those features

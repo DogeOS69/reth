@@ -3,7 +3,7 @@
 ## Baseline
 
 This experiment starts directly at `paradigmxyz/reth` branch `hegota-devnet-0`,
-commit `1ec3e47de77ca6f6fb9d288785d0d2d913d4cb43` (Reth 2.12.1).
+commit `2c85cc6ebb1c7c01cc65b26febd9084fdcdb7cf8` (Reth 2.12.1).
 The local branch is `codex/kasei-hegota`. It has no DogeOS v2.11 fork ancestry.
 The previous patch queue is recorded at
 `DogeOS69/reth@0d49e1a7227e1ec938ed67cbfbe3656061693c54`.

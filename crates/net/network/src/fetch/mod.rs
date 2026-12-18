@@ -1132,7 +1132,7 @@ mod tests {
     async fn prefers_history_over_lower_timeout() {
         let manager = PeersManager::new(PeersConfig::default());
         let mut fetcher =
-            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default());
+            StateFetcher::<EthNetworkPrimitives>::new(manager.handle(), Default::default(), None);
         let a = B512::random();
         let b = B512::random();
 

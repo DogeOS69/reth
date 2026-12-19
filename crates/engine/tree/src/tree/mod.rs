@@ -9,7 +9,7 @@ use alloy_consensus::BlockHeader;
 use alloy_eips::BlockNumHash;
 use alloy_primitives::{map::B256Map, B256};
 use alloy_rpc_types_engine::{ForkchoiceState, PayloadStatus, PayloadStatusEnum};
-use error::InsertBlockFatalError;
+use error::{ForkchoiceProcessingError, InsertBlockFatalError};
 use payload_build::PayloadBuildTracker;
 use reth_chain_state::{
     CanonicalInMemoryState, CanonicalInMemoryStateWriter, ExecutedBlock, ExecutionTimingStats,
@@ -29,9 +29,9 @@ use reth_payload_builder::PayloadBuilderHandle;
 use reth_payload_primitives::{BuiltPayload, PayloadTypes};
 use reth_primitives_traits::NodePrimitives;
 use reth_provider::{
-    BalProvider, BlockReader, ChangeSetReader, DatabaseProviderFactory, PruneCheckpointReader,
-    StageCheckpointReader, StateProviderFactory, StateReader, StorageChangeSetReader,
-    StorageSettingsCache,
+    BalProvider, BlockReader, ChangeSetReader, DatabaseProviderFactory, ProviderError,
+    PruneCheckpointReader, StageCheckpointReader, StateProviderFactory, StateReader,
+    StorageChangeSetReader, StorageSettingsCache,
 };
 use reth_storage_overlay::OverlayManager;
 use reth_tasks::{spawn_thread, utils::increase_thread_priority};
@@ -560,7 +560,7 @@ where
                         Ok(ops::ControlFlow::Break(tx)) => return Some(tx),
                         Ok(ops::ControlFlow::Continue(())) => {}
                         Err(fatal) => {
-                            error!(target: "engine::tree", %fatal, "insert block fatal error");
+                            error!(target: "engine::tree", %fatal, "Fatal engine message handling error");
                             return None
                         }
                     }
@@ -748,7 +748,18 @@ where
                                 let has_attrs = payload_attrs.is_some();
 
                                 let start = Instant::now();
-                                let mut output = self.on_forkchoice_updated(state, payload_attrs);
+                                let (mut output, fatal) = match self
+                                    .on_forkchoice_updated(state, payload_attrs)
+                                {
+                                    Ok(outcome) => (Ok(outcome), None),
+                                    Err(ForkchoiceProcessingError::Provider(err)) => {
+                                        (Err(err), None)
+                                    }
+                                    Err(ForkchoiceProcessingError::Persistence(err)) => {
+                                        let err = ProviderError::other(err);
+                                        (Err(err.clone()), Some(InsertBlockFatalError::from(err)))
+                                    }
+                                };
 
                                 if let Ok(res) = &mut output {
                                     // track last received forkchoice state
@@ -785,6 +796,10 @@ where
                                         .failed_forkchoice_updated_response_deliveries
                                         .increment(1);
                                     warn!(target: "engine::tree", ?state, elapsed=?start.elapsed(), "Failed to deliver forkchoiceUpdated response, receiver dropped (request cancelled): {err:?}");
+                                }
+
+                                if let Some(fatal) = fatal {
+                                    return Err(fatal)
                                 }
                             }
                             BeaconEngineMessage::NewPayload { cause, payload, tx } => {

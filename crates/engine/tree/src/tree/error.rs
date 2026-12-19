@@ -25,6 +25,17 @@ pub enum AdvancePersistenceError {
     Provider(#[from] ProviderError),
 }
 
+/// Errors encountered while processing a forkchoice update.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ForkchoiceProcessingError {
+    /// A provider read failed during forkchoice processing.
+    #[error(transparent)]
+    Provider(#[from] ProviderError),
+    /// Persistence or its completion handling failed, so the engine must stop.
+    #[error(transparent)]
+    Persistence(#[from] AdvancePersistenceError),
+}
+
 #[derive(thiserror::Error)]
 #[error("Failed to insert block (hash={}, number={}, parent_hash={}): {}",
     .block.hash(),

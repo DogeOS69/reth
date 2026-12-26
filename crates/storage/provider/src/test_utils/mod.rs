@@ -48,9 +48,9 @@ pub type MockNodeTypesWithDB<DB = Arc<TempDatabase<DatabaseEnv>>> =
 
 /// Creates test provider factory with mainnet chain spec.
 ///
-/// Like every factory of this module but the one of
-/// [`create_test_provider_factory_with_in_memory_state_writer`], it has a read-only in-memory
-/// state, which never has blocks.
+/// It has a read-only in-memory state, which never has blocks. To track in-memory blocks, use
+/// [`create_test_provider_factory_with_in_memory_state_writer`] or
+/// [`create_test_provider_factory_with_node_types_and_in_memory_state_writer`].
 pub fn create_test_provider_factory() -> ProviderFactory<MockNodeTypesWithDB> {
     create_test_provider_factory_with_chain_spec(MAINNET.clone())
 }
@@ -101,6 +101,27 @@ pub fn create_test_provider_factory_with_node_types<N: NodeTypesForProvider>(
         chain_spec,
         0,
         OverlayManager::default(),
+    )
+}
+
+/// Creates a test provider factory and its unique in-memory writer for custom node types.
+#[expect(clippy::type_complexity, reason = "Returns the factory together with its unique writer.")]
+pub fn create_test_provider_factory_with_node_types_and_in_memory_state_writer<
+    N: NodeTypesForProvider,
+>(
+    chain_spec: Arc<N::ChainSpec>,
+) -> (
+    ProviderFactory<NodeTypesWithDBAdapter<N, Arc<TempDatabase<DatabaseEnv>>>>,
+    InMemoryStateWriter<N::Primitives>,
+) {
+    let (state, writer) = InMemoryState::new();
+    (
+        create_test_provider_factory_with_node_types_and_genesis(
+            chain_spec,
+            0,
+            OverlayManager::new(state),
+        ),
+        writer,
     )
 }
 

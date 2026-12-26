@@ -451,9 +451,9 @@ reth-trie-sparse = { path = "crates/trie/sparse", default-features = false }
 reth-zstd-compressors = { version = "0.9.0", default-features = false }
 
 # evm2
-evm2 = { git = "https://github.com/Rimeeeeee/evm2", rev = "a146d3534c610d035d8800f7980fcb75a1858bd2", default-features = false }
-evm2-inspectors = { git = "https://github.com/Rimeeeeee/evm2", rev = "a146d3534c610d035d8800f7980fcb75a1858bd2", default-features = false }
-evm2-jit = { git = "https://github.com/Rimeeeeee/evm2", rev = "a146d3534c610d035d8800f7980fcb75a1858bd2", default-features = false }
+evm2 = { git = "https://github.com/DogeOS69/evm2", rev = "97961b0aa7f06aafbb492828b44c577b64ef8c4d", default-features = false }
+evm2-inspectors = { git = "https://github.com/DogeOS69/evm2", rev = "97961b0aa7f06aafbb492828b44c577b64ef8c4d", default-features = false }
+evm2-jit = { git = "https://github.com/DogeOS69/evm2", rev = "97961b0aa7f06aafbb492828b44c577b64ef8c4d", default-features = false }
 
 # eth
 alloy-dyn-abi = "1.8.1"
@@ -727,7 +727,7 @@ alloy-transport-ws = { git = "https://github.com/Rimeeeeee/alloy", rev = "0fb9c0
 alloy-tx-macros = { git = "https://github.com/Rimeeeeee/alloy", rev = "0fb9c05dafc92af0f3ac7836c8ba0d685894c111" }
 
 [patch."https://github.com/Rimeeeeee/evm2"]
-evm2 = { git = "https://github.com/DogeOS69/evm2", rev = "a146d3534c610d035d8800f7980fcb75a1858bd2" }
-evm2-macros = { git = "https://github.com/DogeOS69/evm2", rev = "a146d3534c610d035d8800f7980fcb75a1858bd2" }
-evm2-inspectors = { git = "https://github.com/DogeOS69/evm2", rev = "a146d3534c610d035d8800f7980fcb75a1858bd2" }
-evm2-jit = { git = "https://github.com/DogeOS69/evm2", rev = "a146d3534c610d035d8800f7980fcb75a1858bd2" }
+evm2 = { git = "https://github.com/DogeOS69/evm2", rev = "97961b0aa7f06aafbb492828b44c577b64ef8c4d" }
+evm2-macros = { git = "https://github.com/DogeOS69/evm2", rev = "97961b0aa7f06aafbb492828b44c577b64ef8c4d" }
+evm2-inspectors = { git = "https://github.com/DogeOS69/evm2", rev = "97961b0aa7f06aafbb492828b44c577b64ef8c4d" }
+evm2-jit = { git = "https://github.com/DogeOS69/evm2", rev = "97961b0aa7f06aafbb492828b44c577b64ef8c4d" }

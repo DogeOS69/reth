@@ -4,7 +4,7 @@
 
 This experiment starts directly at `paradigmxyz/reth` branch `hegota-devnet-1`,
 commit `e9b4fda90ea4c9106d65ae9931e07ed25ba6a393` (Reth 2.12.1).
-The local branch is `codex/kasei-hegota`. It has no DogeOS v2.11 fork ancestry.
+The local branch is `codex/kasei-pq-fees`. It has no DogeOS v2.11 fork ancestry.
 The previous patch queue is recorded at
 `DogeOS69/reth@0d49e1a7227e1ec938ed67cbfbe3656061693c54`.
 
@@ -25,8 +25,12 @@ The new revisions retain the payment checks from Reth #29369. Payment
 approval checks payer balance before sender nonce overflow. Reth #29360
 classifies invalid native proofs before the first frame as bad transactions.
 State-dependent validation failures remain pool policy rejections.
-The workspace patch redirects reth-core's evm2 pin and the direct
-interpreter dependencies to the same commit on the DogeOS mirror.
+
+[DogeOS69/evm2#1](https://github.com/DogeOS69/evm2/pull/1) builds on the
+devnet-1 interpreter above. This branch pins `97961b0aa7f06aafbb492828b44c577b64ef8c4d`
+for checked CREATE endowments and a default-zero frame fee hook. The adapter
+can reserve DA fees from the approved payer inside signed `max_fee`. The
+workspace patch redirects reth-core to the same interpreter.
 
 These upstream sources supply experimental Frames, self-delegation and restricted
 recovery support. Rebasing the infrastructure does not activate those features
@@ -108,3 +112,7 @@ Before the devnet-1 port, validated with Rust 1.100.0 on macOS:
 These checks cover the ported hooks, rewind ordering/failures and header-transform
 cancellation. They do not constitute a Kasei fork activation or a live devnet test.
 Sibling node integration is documented in its own Kasei branch.
+
+The later interpreter pin/source-unification change passed `cargo +1.100.0 check
+--locked -p reth-evm`. The 346-test port suite above predates that dependency
+follow-up; adapter and node integration validation is recorded in their PRs.

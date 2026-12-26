@@ -725,3 +725,9 @@ alloy-transport-http = { git = "https://github.com/Rimeeeeee/alloy", rev = "0fb9
 alloy-transport-ipc = { git = "https://github.com/Rimeeeeee/alloy", rev = "0fb9c05dafc92af0f3ac7836c8ba0d685894c111" }
 alloy-transport-ws = { git = "https://github.com/Rimeeeeee/alloy", rev = "0fb9c05dafc92af0f3ac7836c8ba0d685894c111" }
 alloy-tx-macros = { git = "https://github.com/Rimeeeeee/alloy", rev = "0fb9c05dafc92af0f3ac7836c8ba0d685894c111" }
+
+[patch."https://github.com/Rimeeeeee/evm2"]
+evm2 = { git = "https://github.com/DogeOS69/evm2", rev = "a146d3534c610d035d8800f7980fcb75a1858bd2" }
+evm2-macros = { git = "https://github.com/DogeOS69/evm2", rev = "a146d3534c610d035d8800f7980fcb75a1858bd2" }
+evm2-inspectors = { git = "https://github.com/DogeOS69/evm2", rev = "a146d3534c610d035d8800f7980fcb75a1858bd2" }
+evm2-jit = { git = "https://github.com/DogeOS69/evm2", rev = "a146d3534c610d035d8800f7980fcb75a1858bd2" }

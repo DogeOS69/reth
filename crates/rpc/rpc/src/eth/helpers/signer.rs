@@ -123,7 +123,7 @@ mod tests {
     use alloy_eips::eip8141::{
         Frame, FrameLimits, FrameMode, LEANSPHINCS_VERIFIER, SECP256K1_VERIFIER,
     };
-    use alloy_primitives::{Bytes, TxKind, U256};
+    use alloy_primitives::{address, Bytes, TxKind, U256};
     use alloy_rpc_types_eth::{TransactionInput, TransactionRequest};
     use evm2::{interpreter::GasTracker, precompiles::frame_verifiers};
     use reth_ethereum_primitives::TransactionSigned;
@@ -330,6 +330,14 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(error, SignError::UnsupportedFrameProof(_)));
         }
+        let mut contract_request = request.clone();
+        let contract_target = address!("00000000000000000000000000000000000081a2").into();
+        contract_request.frames.as_mut().unwrap()[0].target = contract_target;
+        let tx: TransactionSigned = signer.sign_transaction(contract_request, &from).await.unwrap();
+        let frame = &tx.frame_transaction().unwrap().frames[0];
+        assert_eq!(frame.target, contract_target);
+        assert_eq!(frame.data, placeholder.data);
+
         for (target, key, msg) in [
             (LEANSPHINCS_VERIFIER, from.into_word(), B256::ZERO),
             (SECP256K1_VERIFIER, B256::repeat_byte(2), B256::ZERO),

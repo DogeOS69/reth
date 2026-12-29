@@ -67,8 +67,16 @@ where
                 self.config.persistence_backpressure_threshold()
     }
 
-    /// Helper method to remove blocks and set the persistence state. This ensures we keep track of
-    /// the current persistence action while we're removing blocks.
+    /// Waits for disk operations on the dedicated persistence service.
+    pub(super) fn wait_for_pending_persistence(&mut self) -> Result<(), AdvancePersistenceError> {
+        while let Some((rx, start_time, _action)) = self.persistence_state.rx.take() {
+            let result = rx.recv().map_err(|_| AdvancePersistenceError::ChannelClosed)?;
+            self.on_persistence_complete(result, start_time)?;
+        }
+        Ok(())
+    }
+
+    /// Removes blocks and tracks the active persistence operation.
     pub(super) fn remove_blocks(&mut self, new_tip_num: u64) {
         debug!(target: "engine::tree", ?new_tip_num, last_persisted_block_number=?self.persistence_state.last_persisted_block.number, "Removing blocks using persistence task");
         if new_tip_num < self.persistence_state.last_persisted_block.number {
@@ -82,7 +90,7 @@ where
 
     /// Helper method to save blocks and set the persistence state. This ensures we keep track of
     /// the current persistence action while we're saving blocks.
-    fn persist_blocks(&mut self, input: SaveBlocksInput<N>) {
+    pub(super) fn persist_blocks(&mut self, input: SaveBlocksInput<N>) {
         let highest_num_hash = input.last_block();
         debug!(target: "engine::tree", count=input.persist_rest_blocks().len(), blocks = ?input.persist_rest_blocks().iter().map(|block| block.recovered_block().num_hash()).collect::<Vec<_>>(), "Persisting blocks");
 
@@ -422,7 +430,14 @@ where
     /// This method tries to detect whether on-disk and in-memory states have diverged. It might
     /// happen if a reorg is happening while we are persisting a block.
     fn find_disk_reorg(&self) -> ProviderResult<Option<u64>> {
-        let mut canonical = self.state.tree_state.current_canonical_head;
+        self.find_disk_reorg_for_head(self.state.tree_state.current_canonical_head)
+    }
+
+    /// Detects a disk reorg before changing the canonical head.
+    pub(super) fn find_disk_reorg_for_head(
+        &self,
+        mut canonical: NumHash,
+    ) -> ProviderResult<Option<u64>> {
         let mut persisted = self.persistence_state.last_persisted_block;
 
         let parent_num_hash = |num_hash: NumHash| -> ProviderResult<NumHash> {
